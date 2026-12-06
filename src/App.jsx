@@ -33,14 +33,13 @@ function App() {
     }
   });
 
-  // MOODS
-  const moods = [
-    { name: "Happy", emoji: "😊", subtitle: "Feel good vibes" },
-    { name: "Sad", emoji: "😢", subtitle: "Let it out" },
-    { name: "Relaxed", emoji: "😌", subtitle: "Peaceful sounds" },
-    { name: "Energetic", emoji: "⚡", subtitle: "Power up" },
-    { name: "Romantic", emoji: "❤️", subtitle: "Love songs" },
-  ];
+ const moods = [
+  { name: "Happy", emoji: "😊", subtitle: "Feel good vibes" },
+  { name: "Sad", emoji: "😢", subtitle: "Let it out" },
+  { name: "Relax", emoji: "😌", subtitle: "Peaceful sounds" },
+  { name: "Workout", emoji: "⚡", subtitle: "Power up" },
+  { name: "Study", emoji: "📚", subtitle: "Focus music" },
+];
 
   // CHECK AUTHENTICATION
   useEffect(() => {
