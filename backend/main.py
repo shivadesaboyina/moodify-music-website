@@ -38,7 +38,6 @@ app = FastAPI(
     description="AI Music Assistant and Playlist Generator",
     version="2.0.0"
 )
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -49,6 +48,8 @@ app.add_middleware(
         "https://moodify-music-website-3va6r6i2f-shivadesaboyinas-projects.vercel.app",
         "https://moodify-music-website-rjr04d0zi-shivadesaboyinas-projects.vercel.app",
     ],
+    # Also allow Vercel preview deployments.
+    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
