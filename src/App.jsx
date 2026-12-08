@@ -4,27 +4,25 @@ import { supabase } from "./supabaseClient";
 import Login from "./components/Login";
 import "./App.css";
 
+const API_BASE_URL =
+  import.meta.env.VITE_API_URL ||
+  "https://backend-gamma-blond-61.vercel.app";
+
 function App() {
-  // AUTH
   const [user, setUser] = useState(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
 
-  // SONGS
   const [songs, setSongs] = useState([]);
   const [loadingSongs, setLoadingSongs] = useState(true);
   const [selectedMood, setSelectedMood] = useState("Happy");
   const [localSongs, setLocalSongs] = useState([]);
 
-  // PLAYER
   const [currentSong, setCurrentSong] = useState(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
 
-  const audioRef = useRef(null);
-
-  // FAVORITES
   const [favorites, setFavorites] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem("moodify_favorites")) || [];
@@ -33,23 +31,55 @@ function App() {
     }
   });
 
- const moods = [
-  { name: "Happy", emoji: "😊", subtitle: "Feel good vibes" },
-  { name: "Sad", emoji: "😢", subtitle: "Let it out" },
-  { name: "Relax", emoji: "😌", subtitle: "Peaceful sounds" },
-  { name: "Workout", emoji: "⚡", subtitle: "Power up" },
-  { name: "Study", emoji: "📚", subtitle: "Focus music" },
-];
+  // AI SEARCH
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState("");
+  const [aiResult, setAiResult] = useState(null);
 
-  // CHECK AUTHENTICATION
+  const audioRef = useRef(null);
+  const aiSearchRef = useRef(null);
+
+  const moods = [
+    { name: "Happy", emoji: "😊", subtitle: "Feel good vibes" },
+    { name: "Sad", emoji: "😢", subtitle: "Let it out" },
+    { name: "Relax", emoji: "😌", subtitle: "Peaceful sounds" },
+    { name: "Workout", emoji: "⚡", subtitle: "Power up" },
+    { name: "Study", emoji: "📚", subtitle: "Focus music" },
+  ];
+
+  const suggestions = [
+    "5 happy Telugu songs",
+    "Relaxing English songs",
+    "Hindi workout songs",
+    "Sad songs for heartbreak",
+  ];
+
+  const getRelation = (relation) =>
+    Array.isArray(relation) ? relation[0] || null : relation || null;
+
+  const getArtistName = (song) =>
+    getRelation(song.artists)?.name ||
+    song.artist ||
+    song.artistName ||
+    "Unknown Artist";
+
+  const getMoodName = (song) =>
+    getRelation(song.moods)?.name || song.mood || "";
+
+  // AUTHENTICATION
   useEffect(() => {
-    const getUser = async () => {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+    let mounted = true;
 
-      setUser(user);
-      setCheckingAuth(false);
+    const getUser = async () => {
+      const { data, error } = await supabase.auth.getUser();
+
+      if (error) console.error("Authentication error:", error);
+
+      if (mounted) {
+        setUser(data?.user || null);
+        setCheckingAuth(false);
+      }
     };
 
     getUser();
@@ -57,16 +87,22 @@ function App() {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null);
+      if (mounted) setUser(session?.user || null);
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
-  // LOAD SONGS
+  // LOAD SONGS AFTER LOGIN
   useEffect(() => {
     if (user) {
       loadSongs();
+    } else {
+      setSongs([]);
+      setLoadingSongs(false);
     }
   }, [user]);
 
@@ -89,15 +125,8 @@ function App() {
         uploaded_by,
         is_public,
         is_active,
-        artists (
-          id,
-          name,
-          image_url
-        ),
-        moods (
-          id,
-          name
-        )
+        artists (id, name, image_url),
+        moods (id, name)
       `)
       .eq("is_active", true)
       .order("title", { ascending: true });
@@ -106,21 +135,25 @@ function App() {
       console.error("Song loading error:", error);
       setSongs([]);
     } else {
-      setSongs(data || []);
+      const normalizedSongs = (data || []).map((song) => ({
+        ...song,
+        artists: getRelation(song.artists),
+        moods: getRelation(song.moods),
+      }));
+
+      setSongs(normalizedSongs);
     }
 
     setLoadingSongs(false);
   };
 
-  // FILTER SONGS BY MOOD
   const filteredSongs = songs.filter(
     (song) =>
-      song.moods?.name?.toLowerCase() === selectedMood.toLowerCase()
+      getMoodName(song).toLowerCase() === selectedMood.toLowerCase()
   );
 
-  // FORMAT TIME
   const formatTime = (seconds) => {
-    if (!seconds || Number.isNaN(seconds)) return "0:00";
+    if (!seconds || !Number.isFinite(seconds)) return "0:00";
 
     const minutes = Math.floor(seconds / 60);
     const remainingSeconds = Math.floor(seconds % 60);
@@ -128,7 +161,6 @@ function App() {
     return `${minutes}:${remainingSeconds.toString().padStart(2, "0")}`;
   };
 
-  // GET LOCAL AUDIO URL
   const getAudioUrl = (song) => {
     if (song.audio_url) return song.audio_url;
 
@@ -143,7 +175,7 @@ function App() {
     return null;
   };
 
-  // OPEN OFFICIAL SPOTIFY OR JIOSAAVN PAGE
+  // OPEN SPOTIFY OR JIOSAAVN LINK
   const openExternalSong = (song) => {
     if (!song.external_url) {
       alert("No Spotify or JioSaavn link is available for this song.");
@@ -152,6 +184,7 @@ function App() {
 
     try {
       const url = new URL(song.external_url);
+
       const allowedHosts = [
         "open.spotify.com",
         "spotify.link",
@@ -159,16 +192,27 @@ function App() {
         "www.jiosaavn.com",
       ];
 
-      const isAllowed = allowedHosts.some(
-        (host) => url.hostname === host || url.hostname.endsWith("." + host)
+      const validHost = allowedHosts.some(
+        (host) =>
+          url.hostname === host ||
+          url.hostname.endsWith("." + host)
       );
 
-      if (url.protocol !== "https:" || !isAllowed) {
+      if (url.protocol !== "https:" || !validHost) {
         alert("This is not a valid Spotify or JioSaavn link.");
         return;
       }
 
-      window.open(url.href, "_blank", "noopener,noreferrer");
+      const newWindow = window.open(
+        url.href,
+        "_blank",
+        "noopener,noreferrer"
+      );
+
+      if (!newWindow) {
+        alert("Your browser blocked the new tab. Please allow pop-ups.");
+        return;
+      }
 
       setCurrentSong(song);
       setIsPlaying(false);
@@ -179,9 +223,8 @@ function App() {
     }
   };
 
-  // PLAY LOCAL SONG
+  // PLAY LOCAL AUDIO OR OPEN EXTERNAL SONG
   const playSong = async (song) => {
-    // Songs with external links open on their official platform.
     if (song.external_url && !song.isLocal) {
       openExternalSong(song);
       return;
@@ -195,6 +238,7 @@ function App() {
     }
 
     setCurrentSong({ ...song, audioUrl });
+    setCurrentTime(0);
 
     if (audioRef.current) {
       audioRef.current.pause();
@@ -205,22 +249,18 @@ function App() {
         await audioRef.current.play();
         setIsPlaying(true);
       } catch (error) {
-        console.error("Playback error:", error);
+        console.error("Audio playback error:", error);
         setIsPlaying(false);
       }
     }
   };
 
-  // PLAY / PAUSE LOCAL AUDIO
   const togglePlay = async () => {
     if (!currentSong) {
-      if (filteredSongs.length > 0) {
-        playSong(filteredSongs[0]);
-      }
+      if (filteredSongs.length > 0) playSong(filteredSongs[0]);
       return;
     }
 
-    // External songs are played on Spotify or JioSaavn.
     if (currentSong.external_url && !currentSong.isLocal) {
       openExternalSong(currentSong);
       return;
@@ -236,12 +276,12 @@ function App() {
         await audioRef.current.play();
         setIsPlaying(true);
       } catch (error) {
-        console.error(error);
+        console.error("Playback error:", error);
+        setIsPlaying(false);
       }
     }
   };
 
-  // NEXT SONG
   const playNext = () => {
     if (!currentSong || filteredSongs.length === 0) return;
 
@@ -257,7 +297,6 @@ function App() {
     playSong(filteredSongs[nextIndex]);
   };
 
-  // PREVIOUS SONG
   const playPrevious = () => {
     if (!currentSong || filteredSongs.length === 0) return;
 
@@ -280,7 +319,11 @@ function App() {
 
     const updateTime = () => setCurrentTime(audio.currentTime);
     const updateDuration = () => setDuration(audio.duration || 0);
-    const handleEnded = () => playNext();
+
+    const handleEnded = () => {
+      setIsPlaying(false);
+      playNext();
+    };
 
     audio.addEventListener("timeupdate", updateTime);
     audio.addEventListener("loadedmetadata", updateDuration);
@@ -291,9 +334,8 @@ function App() {
       audio.removeEventListener("loadedmetadata", updateDuration);
       audio.removeEventListener("ended", handleEnded);
     };
-  });
+  }, [currentSong, filteredSongs]);
 
-  // SEEK
   const handleSeek = (event) => {
     if (!audioRef.current || !duration) return;
 
@@ -302,14 +344,11 @@ function App() {
     setCurrentTime(newTime);
   };
 
-  // VOLUME
   const handleVolume = (event) => {
     const newVolume = Number(event.target.value);
     setVolume(newVolume);
 
-    if (audioRef.current) {
-      audioRef.current.volume = newVolume;
-    }
+    if (audioRef.current) audioRef.current.volume = newVolume;
   };
 
   // FAVORITES
@@ -330,6 +369,75 @@ function App() {
 
   const isFavorite = (songId) => favorites.includes(songId);
 
+  // AI MUSIC SEARCH
+  const searchWithAI = async (event) => {
+    event?.preventDefault();
+
+    const message = aiPrompt.trim();
+
+    if (message.length < 2) {
+      setAiError("Please enter what kind of music you want.");
+      return;
+    }
+
+    setAiLoading(true);
+    setAiError("");
+    setAiResult(null);
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/assistant`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          message,
+          limit: 10,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(
+          data.detail || data.message || `Request failed (${response.status})`
+        );
+      }
+
+      if (!data.success) {
+        throw new Error(data.message || "The AI search could not be completed.");
+      }
+
+      setAiResult(data);
+    } catch (error) {
+      console.error("AI search error:", error);
+      setAiError(
+        error.message ||
+          "Unable to connect to Moodify AI. Please try again."
+      );
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const useSuggestion = (suggestion) => {
+    setAiPrompt(`Suggest ${suggestion}`);
+    setAiError("");
+  };
+
+  const openSpotifySearch = (song) => {
+    const searchText = `${song.title || ""} ${song.artist || ""}`.trim();
+
+    if (!searchText) return;
+
+    const spotifyUrl = `https://open.spotify.com/search/${encodeURIComponent(
+      searchText
+    )}`;
+
+    window.open(spotifyUrl, "_blank", "noopener,noreferrer");
+  };
+
   // LOCAL MP3 UPLOAD
   const handleLocalSongUpload = (event) => {
     const files = Array.from(event.target.files || []);
@@ -347,23 +455,26 @@ function App() {
 
     setLocalSongs((previous) => [...previous, ...newSongs]);
 
-    if (newSongs.length > 0) {
-      playSong(newSongs[0]);
-    }
+    if (newSongs.length > 0) playSong(newSongs[0]);
 
     event.target.value = "";
   };
 
   // LOGOUT
   const handleLogout = async () => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-    }
+    if (audioRef.current) audioRef.current.pause();
 
+    setIsPlaying(false);
     await supabase.auth.signOut();
   };
 
-  // LOADING
+  const scrollToAI = () => {
+    aiSearchRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+  };
+
   if (checkingAuth) {
     return (
       <div className="loading-screen">
@@ -373,11 +484,8 @@ function App() {
     );
   }
 
-  if (!user) {
-    return <Login />;
-  }
+  if (!user) return <Login />;
 
-  // DASHBOARD
   return (
     <div className="app">
       <audio ref={audioRef} />
@@ -392,12 +500,15 @@ function App() {
         <div className="menu-title">MENU</div>
 
         <nav>
-          <button className="nav-item active">
+          <button
+            className="nav-item active"
+            onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+          >
             🏠 <span>Home</span>
           </button>
 
-          <button className="nav-item">
-            🔍 <span>Search</span>
+          <button className="nav-item" onClick={scrollToAI}>
+            🔍 <span>AI Search</span>
           </button>
 
           <button className="nav-item">
@@ -412,8 +523,7 @@ function App() {
 
         <div className="library-title">
           YOUR LIBRARY
-
-          <label className="upload-button">
+          <label className="upload-button" title="Upload local songs">
             +
             <input
               type="file"
@@ -487,6 +597,129 @@ function App() {
           </div>
         </header>
 
+        {/* AI SEARCH */}
+        <section className="ai-search-section" ref={aiSearchRef}>
+          <div className="section-label">MOODIFY AI</div>
+
+          <h2>🎧 Your Personal Music Assistant</h2>
+
+          <p className="ai-description">
+            Tell Moodify what you want to listen to. Try Telugu, Hindi,
+            English, or any other music.
+          </p>
+
+          <form className="ai-search-form" onSubmit={searchWithAI}>
+            <input
+              type="text"
+              value={aiPrompt}
+              onChange={(event) => setAiPrompt(event.target.value)}
+              placeholder="Example: Suggest 5 happy Telugu songs"
+              maxLength={1000}
+              aria-label="Describe the music you want"
+            />
+
+            <button type="submit" disabled={aiLoading}>
+              {aiLoading ? "Generating..." : "✨ Generate"}
+            </button>
+          </form>
+
+          <div className="ai-suggestions">
+            {suggestions.map((suggestion) => (
+              <button
+                type="button"
+                key={suggestion}
+                onClick={() => useSuggestion(suggestion)}
+              >
+                {suggestion}
+              </button>
+            ))}
+          </div>
+
+          {aiLoading && (
+            <div className="ai-status">
+              <div className="loading-spinner"></div>
+              <p> Moodify AI is finding songs for you...</p>
+            </div>
+          )}
+
+          {aiError && (
+            <div className="ai-error" role="alert">
+              {aiError}
+            </div>
+          )}
+
+          {aiResult && (
+            <div className="ai-results">
+              <div className="ai-result-heading">
+                <div>
+                  <div className="section-label">YOUR AI PLAYLIST</div>
+                  <h2>{aiResult.playlist_name || "Moodify Recommendations"}</h2>
+                </div>
+                <span>{aiResult.recommendations?.length || 0} songs</span>
+              </div>
+
+              {aiResult.message && (
+                <p className="ai-result-message">{aiResult.message}</p>
+              )}
+
+              {aiResult.recommendations?.length > 0 ? (
+                <div className="song-grid">
+                  {aiResult.recommendations.map((song) => (
+                    <div className="song-card" key={song.id}>
+                      <div
+                        className="album-art"
+                        style={
+                          song.cover_url
+                            ? {
+                                backgroundImage: `url("${song.cover_url}")`,
+                              }
+                            : {}
+                        }
+                      >
+                        {!song.cover_url && <span>🎵</span>}
+                        <button
+                          className="card-play"
+                          title="Search this song on Spotify"
+                          onClick={() => openSpotifySearch(song)}
+                        >
+                          ▶
+                        </button>
+                      </div>
+
+                      <div className="song-info">
+                        <div>
+                          <h3>{song.title}</h3>
+                          <p>{song.artist || "Unknown artist"}</p>
+                        </div>
+                      </div>
+
+                      {song.reason && (
+                        <p className="ai-song-reason">{song.reason}</p>
+                      )}
+
+                      <button
+                        className="listen-link"
+                        onClick={() => openSpotifySearch(song)}
+                      >
+                        Search on Spotify ↗
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="empty-state">
+                  <div className="empty-icon">🎵</div>
+                  <h3>No matching songs found</h3>
+                  <p>
+                    Try another request or add more songs to your Supabase
+                    catalogue.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
         {/* MOOD SELECTOR */}
         <section className="mood-section">
           <div className="section-label">YOUR MOOD</div>
@@ -502,7 +735,6 @@ function App() {
                 onClick={() => setSelectedMood(mood.name)}
               >
                 <div className="mood-icon">{mood.emoji}</div>
-
                 <div className="mood-text">
                   <strong>{mood.name}</strong>
                   <span>{mood.subtitle}</span>
@@ -519,8 +751,6 @@ function App() {
               <div className="section-label">RECOMMENDED FOR YOU</div>
               <h2>{selectedMood} Music</h2>
             </div>
-
-            <button className="see-all">See all →</button>
           </div>
 
           {loadingSongs ? (
@@ -530,7 +760,7 @@ function App() {
               <div className="empty-icon">🎵</div>
               <h3>No {selectedMood.toLowerCase()} songs yet</h3>
               <p>
-                Add songs with the <strong>+</strong> button in your library.
+                There are no active songs assigned to this mood yet.
               </p>
             </div>
           ) : (
@@ -541,15 +771,14 @@ function App() {
                     className="album-art"
                     style={
                       song.cover_url
-                        ? { backgroundImage: `url(${song.cover_url})` }
+                        ? { backgroundImage: `url("${song.cover_url}")` }
                         : {}
                     }
                   >
                     {!song.cover_url && <span>🎵</span>}
-
                     <button
                       className="card-play"
-                      title="Open song on Spotify or JioSaavn"
+                      title="Open song"
                       onClick={() => playSong(song)}
                     >
                       ▶
@@ -559,7 +788,7 @@ function App() {
                   <div className="song-info">
                     <div>
                       <h3>{song.title}</h3>
-                      <p>{song.artists?.name || "Unknown Artist"}</p>
+                      <p>{getArtistName(song)}</p>
                     </div>
 
                     <button
@@ -567,6 +796,7 @@ function App() {
                         isFavorite(song.id) ? "favorite-active" : ""
                       }`}
                       onClick={() => toggleFavorite(song.id)}
+                      title="Add to favorites"
                     >
                       {isFavorite(song.id) ? "♥" : "♡"}
                     </button>
@@ -601,7 +831,6 @@ function App() {
                 <div className="song-card" key={song.id}>
                   <div className="album-art">
                     <span>🎧</span>
-
                     <button
                       className="card-play"
                       onClick={() => playSong(song)}
@@ -637,16 +866,19 @@ function App() {
           <div className="now-playing-info">
             <strong>{currentSong?.title || "Choose a song"}</strong>
             <span>
-              {currentSong?.artists?.name ||
-                currentSong?.artistName ||
-                "Moodify"}
+              {currentSong
+                ? getArtistName(currentSong) === "Unknown Artist"
+                  ? currentSong.artistName || "Unknown Artist"
+                  : getArtistName(currentSong)
+                : "Moodify"}
             </span>
           </div>
 
-          {currentSong && !currentSong.isLocal && (
+          {currentSong && (
             <button
               className="player-heart"
               onClick={() => toggleFavorite(currentSong.id)}
+              title="Add to favorites"
             >
               {isFavorite(currentSong.id) ? "♥" : "♡"}
             </button>
@@ -655,18 +887,25 @@ function App() {
 
         <div className="player-center">
           <div className="player-controls">
-            <button onClick={playPrevious}>⏮</button>
+            <button onClick={playPrevious} title="Previous song">
+              ⏮
+            </button>
 
-            <button className="main-play" onClick={togglePlay}>
+            <button
+              className="main-play"
+              onClick={togglePlay}
+              title={isPlaying ? "Pause" : "Play"}
+            >
               {isPlaying ? "Ⅱ" : "▶"}
             </button>
 
-            <button onClick={playNext}>⏭</button>
+            <button onClick={playNext} title="Next song">
+              ⏭
+            </button>
           </div>
 
           <div className="progress-container">
             <span>{formatTime(currentTime)}</span>
-
             <input
               type="range"
               min="0"
@@ -676,14 +915,12 @@ function App() {
               onChange={handleSeek}
               disabled={!currentSong?.isLocal}
             />
-
             <span>{formatTime(duration)}</span>
           </div>
         </div>
 
         <div className="volume">
           <span>{volume === 0 ? "🔇" : "🔊"}</span>
-
           <input
             type="range"
             min="0"
