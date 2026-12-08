@@ -1,6 +1,7 @@
 
 import os
 import json
+import re
 from typing import Optional
 
 from dotenv import load_dotenv
@@ -35,7 +36,7 @@ SUPABASE_KEY = (
 app = FastAPI(
     title="Moodify AI API",
     description="AI Music Assistant and Playlist Generator",
-    version="1.1.0"
+    version="2.0.0"
 )
 
 app.add_middleware(
@@ -81,7 +82,32 @@ class AssistantRequest(BaseModel):
 
 
 # --------------------------------------------------
-# 6. HEALTH CHECK
+# 6. LANGUAGE DETECTION
+# --------------------------------------------------
+
+LANGUAGE_KEYWORDS = {
+    "Telugu": ["telugu"],
+    "Hindi": ["hindi"],
+    "English": ["english"],
+    "Tamil": ["tamil"],
+    "Malayalam": ["malayalam"],
+    "Kannada": ["kannada"],
+}
+
+
+def detect_requested_language(message: str):
+    text = message.lower()
+
+    for language, keywords in LANGUAGE_KEYWORDS.items():
+        for keyword in keywords:
+            if re.search(r"\b" + re.escape(keyword) + r"\b", text):
+                return language
+
+    return None
+
+
+# --------------------------------------------------
+# 7. HEALTH CHECK
 # --------------------------------------------------
 
 @app.get("/")
@@ -103,7 +129,7 @@ def health():
 
 
 # --------------------------------------------------
-# 7. LOAD SONGS FROM SUPABASE
+# 8. LOAD SONGS FROM SUPABASE
 # --------------------------------------------------
 
 def get_available_songs():
@@ -115,9 +141,6 @@ def get_available_songs():
         )
 
     try:
-        # Load songs without joining artists or moods.
-        # This avoids errors caused by missing relationship names.
-
         response = (
             supabase
             .table("songs")
@@ -127,9 +150,6 @@ def get_available_songs():
         )
 
         songs = response.data or []
-
-        # Apply visibility filters only when these columns exist.
-        # This avoids assuming every database has both columns.
 
         available_songs = []
 
@@ -147,9 +167,7 @@ def get_available_songs():
 
     except Exception as error:
 
-        print("\n========== SUPABASE ERROR ==========")
-        print(repr(error))
-        print("====================================\n")
+        print("SUPABASE ERROR:", repr(error))
 
         raise HTTPException(
             status_code=500,
@@ -158,7 +176,7 @@ def get_available_songs():
 
 
 # --------------------------------------------------
-# 8. PREPARE SONG CATALOGUE
+# 9. PREPARE SONG CATALOGUE
 # --------------------------------------------------
 
 def prepare_song_catalogue(songs):
@@ -181,7 +199,6 @@ def prepare_song_catalogue(songs):
             or ""
         )
 
-        # Handle artist relationships if already present.
         if isinstance(artist_data, list):
             artist = ", ".join(
                 item.get("name", "")
@@ -193,7 +210,6 @@ def prepare_song_catalogue(songs):
         else:
             artist = str(artist_data) if artist_data else "Unknown artist"
 
-        # Handle mood relationships if already present.
         if isinstance(mood_data, list):
             mood = ", ".join(
                 item.get("name", "")
@@ -211,6 +227,7 @@ def prepare_song_catalogue(songs):
             "artist": artist,
             "album": song.get("album_name") or "",
             "mood": mood,
+            "language": song.get("language") or "Unknown",
             "year": song.get("release_year"),
             "duration_seconds": song.get("duration_seconds"),
             "cover_url": song.get("cover_url"),
@@ -221,7 +238,7 @@ def prepare_song_catalogue(songs):
 
 
 # --------------------------------------------------
-# 9. AI MUSIC ASSISTANT
+# 10. AI MUSIC ASSISTANT
 # --------------------------------------------------
 
 @app.post("/api/assistant")
@@ -233,39 +250,74 @@ def music_assistant(request: AssistantRequest):
             detail="Gemini API key is missing."
         )
 
-    # Load songs from Supabase.
+    # Detect requested language
+    requested_language = detect_requested_language(
+        request.message
+    )
+
+    # Load database songs
     songs = get_available_songs()
 
-    if not songs:
+    # Prepare catalogue
+    catalogue = prepare_song_catalogue(songs)
+
+    # Filter by requested language
+    if requested_language:
+
+        catalogue = [
+            song for song in catalogue
+            if song["language"].lower() == requested_language.lower()
+        ]
+
+        # Do not recommend songs in another language
+        if not catalogue:
+            return {
+                "success": True,
+                "requested_language": requested_language,
+                "message": (
+                    f"Sorry! Moodify currently has no "
+                    f"{requested_language} songs in its catalogue. "
+                    f"Please add some {requested_language} songs "
+                    f"to your library."
+                ),
+                "playlist_name": f"{requested_language} Songs",
+                "recommendations": []
+            }
+
+    elif not catalogue:
+
         return {
             "success": True,
-            "message": "Your music catalogue is currently empty. Add songs to Supabase first.",
+            "message": "Your music catalogue is currently empty.",
             "playlist_name": "Moodify Recommendations",
             "recommendations": []
         }
 
-    catalogue = prepare_song_catalogue(songs)
-
-    # Build the Gemini prompt.
+    # Build Gemini prompt
     prompt = f"""
 You are Moodify AI, a friendly music recommendation assistant.
 
 USER REQUEST:
 {request.message}
 
+REQUESTED LANGUAGE:
+{requested_language or "No specific language requested"}
+
 AVAILABLE SONG CATALOGUE:
 {json.dumps(catalogue, ensure_ascii=False)}
 
-RULES:
+IMPORTANT RULES:
 
 1. Recommend songs ONLY from the supplied catalogue.
-2. Understand the user's mood, language and music preferences.
-3. Select no more than {request.limit} songs.
-4. Never invent song titles, artists or IDs.
-5. Use only existing song IDs.
-6. If no songs match, return an empty recommendations array.
-7. Give a short explanation for each recommendation.
-8. Create a suitable playlist name.
+2. Never invent song titles or artists.
+3. Never change a song's language.
+4. Respect the requested language strictly.
+5. Select no more than {request.limit} songs.
+6. Use only existing song IDs.
+7. Understand the user's mood and music preferences.
+8. Give a short explanation for every recommendation.
+9. If no songs match, return an empty recommendations array.
+10. Create a suitable playlist name.
 
 Return ONLY valid JSON in this format:
 
@@ -281,7 +333,7 @@ Return ONLY valid JSON in this format:
 }}
 """
 
-    # Call Gemini.
+    # Call Gemini
     try:
 
         response = gemini_client.models.generate_content(
@@ -301,19 +353,14 @@ Return ONLY valid JSON in this format:
 
     except Exception as error:
 
-        print("\n========== GEMINI ERROR ==========")
-        print(repr(error))
-        print("==================================\n")
+        print("GEMINI ERROR:", repr(error))
 
         raise HTTPException(
             status_code=502,
             detail=f"Gemini recommendation failed: {str(error)}"
         )
 
-    # --------------------------------------------------
-    # 10. VALIDATE RECOMMENDATIONS
-    # --------------------------------------------------
-
+    # Validate recommendations
     song_lookup = {
         str(song["id"]): song
         for song in catalogue
@@ -325,7 +372,6 @@ Return ONLY valid JSON in this format:
 
         song_id = str(item.get("id", ""))
 
-        # Reject songs that aren't in our database.
         if song_id not in song_lookup:
             continue
 
@@ -342,12 +388,10 @@ Return ONLY valid JSON in this format:
         if len(recommendations) >= request.limit:
             break
 
-    # --------------------------------------------------
-    # 11. RESPONSE
-    # --------------------------------------------------
-
+    # Final response
     return {
         "success": True,
+        "requested_language": requested_language,
         "message": ai_result.get(
             "message",
             "Here are your music recommendations!"
@@ -361,7 +405,7 @@ Return ONLY valid JSON in this format:
 
 
 # --------------------------------------------------
-# 12. DATABASE CONNECTION TEST
+# 11. DATABASE CONNECTION TEST
 # --------------------------------------------------
 
 @app.get("/api/test-songs")
@@ -373,4 +417,26 @@ def test_songs():
         "success": True,
         "total_songs": len(songs),
         "sample_song": songs[0] if songs else None
+    }
+
+
+# --------------------------------------------------
+# 12. LANGUAGE COUNTS
+# --------------------------------------------------
+
+@app.get("/api/languages")
+def get_languages():
+
+    songs = get_available_songs()
+
+    counts = {}
+
+    for song in songs:
+        language = song.get("language") or "Unknown"
+
+        counts[language] = counts.get(language, 0) + 1
+
+    return {
+        "success": True,
+        "languages": counts
     }
