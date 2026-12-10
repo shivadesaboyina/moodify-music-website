@@ -1,0 +1,128 @@
+/* =========================================================
+   MOODIFY DESIGN SYSTEM TOKENS
+   Theme: Obsidian Dark + Electric Violet + Soft Pink
+   ========================================================= */
+
+:root {
+  /* Typography */
+  --font-display: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  /* Type Scale */
+  --text-xs: 0.75rem;      /* 12px */
+  --text-sm: 0.875rem;     /* 14px */
+  --text-base: 1rem;       /* 16px */
+  --text-lg: 1.125rem;     /* 18px */
+  --text-xl: 1.25rem;      /* 20px */
+  --text-2xl: 1.5rem;      /* 24px */
+  --text-3xl: 2rem;        /* 32px */
+  --text-4xl: 2.5rem;      /* 40px */
+
+  /* Surfaces (Deep Black / Charcoal) */
+  --bg-app: #07060b;
+  --bg-sidebar: #0b0a10;
+  --bg-elevated: #111018;
+  --bg-card: #161420;
+  --bg-card-hover: #1e1b2b;
+  --bg-input: #0e0c14;
+  --bg-glass: rgba(17, 16, 24, 0.82);
+  --bg-glass-strong: rgba(12, 11, 18, 0.94);
+
+  /* Borders */
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.2);
+  --border-accent: rgba(139, 92, 246, 0.45);
+
+  /* Text */
+  --text-primary: #f8f7fc;
+  --text-secondary: #a8a2b8;
+  --text-muted: #706982;
+  --text-inverse: #09080d;
+
+  /* Brand Accents (Purple / Electric Violet + Soft Pink) */
+  --accent-primary: #8b5cf6;
+  --accent-primary-hover: #7c3aed;
+  --accent-primary-soft: rgba(139, 92, 246, 0.16);
+  --accent-secondary: #ec4899;
+  --accent-secondary-soft: rgba(236, 72, 153, 0.14);
+
+  /* Gradients */
+  --gradient-brand: linear-gradient(135deg, #7c3aed 0%, #a855f7 52%, #ec4899 100%);
+  --gradient-brand-soft: linear-gradient(
+    135deg,
+    rgba(124, 58, 237, 0.24) 0%,
+    rgba(236, 72, 153, 0.12) 100%
+  );
+  --gradient-card: linear-gradient(180deg, #181523 0%, #12101a 100%);
+  --gradient-ambient: radial-gradient(
+    circle at 75% 0%,
+    rgba(139, 92, 246, 0.14) 0%,
+    rgba(236, 72, 153, 0.05) 36%,
+    transparent 68%
+  );
+
+  /* Mood Themes */
+  --mood-happy-accent: #f59e0b;
+  --mood-happy-bg: linear-gradient(135deg, rgba(245, 158, 11, 0.22), rgba(236, 72, 153, 0.14));
+  --mood-sad-accent: #38bdf8;
+  --mood-sad-bg: linear-gradient(135deg, rgba(56, 189, 248, 0.2), rgba(99, 102, 241, 0.16));
+  --mood-relax-accent: #10b981;
+  --mood-relax-bg: linear-gradient(135deg, rgba(16, 185, 129, 0.2), rgba(45, 212, 191, 0.12));
+  --mood-workout-accent: #f43f5e;
+  --mood-workout-bg: linear-gradient(135deg, rgba(244, 63, 94, 0.24), rgba(168, 85, 247, 0.16));
+  --mood-study-accent: #a78bfa;
+  --mood-study-bg: linear-gradient(135deg, rgba(139, 92, 246, 0.24), rgba(59, 130, 246, 0.14));
+
+  /* Semantic Status Colors */
+  --color-success: #22c55e;
+  --color-success-bg: rgba(34, 197, 94, 0.14);
+  --color-warning: #f59e0b;
+  --color-warning-bg: rgba(245, 158, 11, 0.14);
+  --color-danger: #f43f5e;
+  --color-danger-bg: rgba(244, 63, 94, 0.14);
+
+  /* Spacing Scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* Border Radii */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius-pill: 9999px;
+
+  /* Shadows */
+  --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
+  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.55);
+  --shadow-glow: 0 10px 30px rgba(139, 92, 246, 0.28);
+  --shadow-glow-pink: 0 10px 30px rgba(236, 72, 153, 0.24);
+
+  /* Layout Dimensions */
+  --sidebar-width: 256px;
+  --sidebar-collapsed-width: 76px;
+  --player-height: 92px;
+  --content-max-width: 1560px;
+
+  /* Z-index Layers */
+  --z-base: 1;
+  --z-sticky: 10;
+  --z-sidebar: 25;
+  --z-player: 35;
+  --z-modal: 50;
+  --z-toast: 60;
+
+  /* Transitions */
+  --transition-fast: 150ms cubic-bezier(0.4, 0, 0.2, 1);
+  --transition-base: 220ms cubic-bezier(0.4, 0, 0.2, 1);
+  --transition-slow: 340ms cubic-bezier(0.4, 0, 0.2, 1);
+}
