@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   BookOpen,
   Clock,
@@ -6,32 +14,44 @@ import {
   Coffee,
   FileAudio,
   Heart,
-  ListMusic,
   Music,
-  Pause,
   Play,
   Plus,
-  SkipBack,
-  SkipForward,
   Smile,
   Sparkles,
   TrendingUp,
   User as UserIcon,
-  Volume2,
-  VolumeX,
   Zap,
 } from "lucide-react";
 import { supabase } from "./supabaseClient";
-import Login from "./components/Login";
 import Sidebar from "./components/Sidebar";
 import TopNav from "./components/TopNav";
 import MoodCard from "./components/MoodCard";
 import SongCard from "./components/SongCard";
-import SearchPage from "./components/SearchPage";
-import LibraryPage from "./components/LibraryPage";
-import SongDetailsModal from "./components/SongDetailsModal";
 import AIAssistantPage from "./components/AIAssistantPage";
+import MusicPlayer from "./components/MusicPlayer";
 import "./App.css";
+
+const Login = lazy(() => import("./components/Login"));
+const SearchPage = lazy(() => import("./components/SearchPage"));
+const LibraryPage = lazy(() => import("./components/LibraryPage"));
+const PlaylistsPage = lazy(() => import("./components/PlaylistsPage"));
+const ProfilePage = lazy(() => import("./components/ProfilePage"));
+const SongDetailsModal = lazy(() => import("./components/SongDetailsModal"));
+const PlaylistPickerModal = lazy(() =>
+  import("./components/PlaylistPickerModal")
+);
+
+const SECTION_TITLES = {
+  home: "Home",
+  search: "Smart Search",
+  library: "Music Library",
+  ai: "AI Music Assistant",
+  playlists: "My Playlists",
+  favorites: "Favorites",
+  local: "Local Songs",
+  settings: "Profile & Settings",
+};
 
 const API_BASE_URL = (
   import.meta.env.VITE_API_URL || "https://backend-gamma-blond-61.vercel.app"
@@ -93,35 +113,45 @@ function App() {
 
   const [currentSong, setCurrentSong] = useState(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [audioLoading, setAudioLoading] = useState(false);
+  const [playbackError, setPlaybackError] = useState("");
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
 
-  const [favorites, setFavorites] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem("moodify_favorites")) || [];
-    } catch {
-      return [];
-    }
-  });
+  const [isShuffled, setIsShuffled] = useState(false);
+  const [repeatMode, setRepeatMode] = useState("off"); // "off" | "all" | "one"
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [playbackQueue, setPlaybackQueue] = useState([]);
+  const [queueLabel, setQueueLabel] = useState("");
+  const [playHistoryStack, setPlayHistoryStack] = useState([]);
 
-  const [recentHistory, setRecentHistory] = useState({
-    userId: null,
-    items: [],
+  const [favorites, setFavorites] = useState([]);
+  const [recentSongIds, setRecentSongIds] = useState([]);
+  const [playlists, setPlaylists] = useState([]);
+  const [loadingPlaylists, setLoadingPlaylists] = useState(false);
+  const [profile, setProfile] = useState(null);
+  const [moodOptions, setMoodOptions] = useState([]);
+  const [playlistModalState, setPlaylistModalState] = useState({
+    mode: null,
+    song: null,
+    targetPlaylist: null,
   });
+  const [toastMessage, setToastMessage] = useState("");
 
-  // AI MUSIC ASSISTANT (CHAT HISTORY & SAVED AI PLAYLISTS)
+  // AI MUSIC ASSISTANT (CHAT HISTORY)
   const [aiPrompt, setAiPrompt] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState("");
   const [aiChatState, setAiChatState] = useState({ userId: null, messages: [] });
-  const [savedPlaylistsState, setSavedPlaylistsState] = useState({
-    userId: null,
-    items: [],
-  });
+  const [savedAiKeys, setSavedAiKeys] = useState([]);
 
   const audioRef = useRef(null);
   const playNextRef = useRef(() => {});
+  const repeatModeRef = useRef("off");
+  const currentSongRef = useRef(null);
+  const localBlobUrlsRef = useRef(new Set());
+  const toastTimerRef = useRef(null);
 
   // AUTHENTICATION (uses getSession first to avoid noisy AuthSessionMissingError when logged out)
   useEffect(() => {
@@ -157,16 +187,20 @@ function App() {
     };
   }, []);
 
-  const recentlyPlayed = useMemo(() => {
-    if (!user) return [];
-    if (recentHistory.userId === user.id) return recentHistory.items;
-    try {
-      const saved = localStorage.getItem(`moodify_recent_${user.id}`);
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  }, [user, recentHistory]);
+  const showToast = useCallback((message) => {
+    if (!message) return;
+    setToastMessage(message);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage("");
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const aiMessages = useMemo(() => {
     if (!user) return [];
@@ -179,70 +213,152 @@ function App() {
     }
   }, [user, aiChatState]);
 
-  const savedAiPlaylists = useMemo(() => {
-    if (!user) return [];
-    if (savedPlaylistsState.userId === user.id) return savedPlaylistsState.items;
-    try {
-      const saved = localStorage.getItem(`moodify_saved_ai_playlists_${user.id}`);
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  }, [user, savedPlaylistsState]);
-
-  // LOAD SONGS FROM SUPABASE AFTER LOGIN
+  // LOAD SONGS + USER DATA (FAVORITES, PLAYLISTS, HISTORY, PROFILE) FROM SUPABASE
   useEffect(() => {
     if (!user) return;
 
     let cancelled = false;
 
-    const fetchSongs = async () => {
+    const loadUserWorkspace = async () => {
       setLoadingSongs(true);
+      setLoadingPlaylists(true);
       setSongsError("");
 
-      const { data, error } = await supabase
-        .from("songs")
-        .select(`
-          id,
-          title,
-          album_name,
-          release_year,
-          duration_seconds,
-          language,
-          created_at,
-          cover_url,
-          audio_url,
-          external_url,
-          storage_path,
-          source_type,
-          uploaded_by,
-          is_public,
-          is_active,
-          artists (id, name, image_url),
-          moods (id, name)
-        `)
-        .eq("is_active", true)
-        .order("title", { ascending: true });
+      const [
+        songsRes,
+        favoritesRes,
+        historyRes,
+        playlistsRes,
+        profileRes,
+        moodsRes,
+      ] = await Promise.all([
+        supabase
+          .from("songs")
+          .select(`
+            id,
+            title,
+            album_name,
+            release_year,
+            duration_seconds,
+            language,
+            created_at,
+            cover_url,
+            audio_url,
+            external_url,
+            storage_path,
+            source_type,
+            uploaded_by,
+            is_public,
+            is_active,
+            artists (id, name, image_url),
+            moods (id, name)
+          `)
+          .eq("is_active", true)
+          .order("title", { ascending: true }),
+        supabase
+          .from("user_favorites")
+          .select("song_id, created_at")
+          .eq("user_id", user.id)
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("listening_history")
+          .select("song_id, played_at")
+          .eq("user_id", user.id)
+          .order("played_at", { ascending: false })
+          .limit(12),
+        supabase
+          .from("playlists")
+          .select(
+            "id, user_id, name, description, cover_url, is_public, created_at, playlist_songs (id, song_id, position, added_at)"
+          )
+          .eq("user_id", user.id)
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("profiles")
+          .select("id, full_name, username, avatar_url, favorite_mood_id")
+          .eq("id", user.id)
+          .maybeSingle(),
+        supabase.from("moods").select("id, name").order("name", { ascending: true }),
+      ]);
 
       if (cancelled) return;
 
-      if (error) {
-        console.error("Song loading error:", error);
+      let loadedSongs = [];
+      if (songsRes.error) {
+        console.error("Song loading error:", songsRes.error);
         setSongsError("Unable to load songs from Supabase right now.");
         setSongs([]);
       } else {
-        const normalizedSongs = (data || []).map((song) => ({
+        loadedSongs = (songsRes.data || []).map((song) => ({
           ...song,
           artists: getRelation(song.artists),
           moods: getRelation(song.moods),
         }));
-        setSongs(normalizedSongs);
+        setSongs(loadedSongs);
+      }
+      setLoadingSongs(false);
+
+      // Favorites from Supabase (one-time migration from localStorage if DB empty)
+      if (favoritesRes.error) {
+        console.error("Favorites loading error:", favoritesRes.error);
+      } else {
+        const dbFavIds = (favoritesRes.data || []).map((row) => row.song_id);
+        if (dbFavIds.length === 0 && loadedSongs.length > 0) {
+          try {
+            const legacyFavs = JSON.parse(
+              localStorage.getItem("moodify_favorites") || "[]"
+            );
+            const validIds = new Set(loadedSongs.map((s) => s.id));
+            const toMigrate = legacyFavs.filter((id) => validIds.has(id));
+            if (toMigrate.length > 0) {
+              const { error: migrateErr } = await supabase
+                .from("user_favorites")
+                .insert(
+                  toMigrate.map((song_id) => ({ user_id: user.id, song_id }))
+                );
+              if (!migrateErr || migrateErr.code === "23505") {
+                setFavorites(toMigrate);
+                localStorage.removeItem("moodify_favorites");
+              } else {
+                setFavorites(dbFavIds);
+              }
+            } else {
+              setFavorites(dbFavIds);
+            }
+          } catch {
+            setFavorites(dbFavIds);
+          }
+        } else {
+          setFavorites(dbFavIds);
+        }
       }
 
-      setLoadingSongs(false);
+      // Listening history from Supabase
+      if (historyRes.error) {
+        console.error("Listening history loading error:", historyRes.error);
+      } else {
+        setRecentSongIds((historyRes.data || []).map((row) => row.song_id));
+      }
+
+      // Playlists from Supabase
+      if (playlistsRes.error) {
+        console.error("Playlists loading error:", playlistsRes.error);
+        setPlaylists([]);
+      } else {
+        setPlaylists(playlistsRes.data || []);
+      }
+      setLoadingPlaylists(false);
+
+      // Profile & moods
+      if (!profileRes.error) {
+        setProfile(profileRes.data || null);
+      }
+      if (!moodsRes.error) {
+        setMoodOptions(moodsRes.data || []);
+      }
     };
 
-    fetchSongs();
+    loadUserWorkspace();
 
     return () => {
       cancelled = true;
@@ -250,6 +366,16 @@ function App() {
   }, [user]);
 
   const activeSongs = useMemo(() => (user ? songs : []), [user, songs]);
+
+  const songsById = useMemo(
+    () => new Map(activeSongs.map((song) => [song.id, song])),
+    [activeSongs]
+  );
+
+  const recentlyPlayed = useMemo(
+    () => recentSongIds.map((id) => songsById.get(id)).filter(Boolean),
+    [recentSongIds, songsById]
+  );
 
   const moodCounts = useMemo(() => {
     const counts = {};
@@ -383,23 +509,51 @@ function App() {
     searchResults,
   ]);
 
+  const effectiveQueue = useMemo(() => {
+    if (playbackQueue.length > 0) return playbackQueue;
+    return activeQueue;
+  }, [activeQueue, playbackQueue]);
+
+  useEffect(() => {
+    repeatModeRef.current = repeatMode;
+  }, [repeatMode]);
+
+  useEffect(() => {
+    currentSongRef.current = currentSong;
+  }, [currentSong]);
+
+  // Revoke any created local blob URLs when unmounting
+  useEffect(() => {
+    const blobSet = localBlobUrlsRef.current;
+    return () => {
+      blobSet.forEach((url) => URL.revokeObjectURL(url));
+      blobSet.clear();
+    };
+  }, []);
+
   const recordRecentlyPlayed = useCallback(
-    (song) => {
+    async (song) => {
       if (!user || !song || song.isLocal) return;
 
-      const next = [
-        song,
-        ...recentlyPlayed.filter((item) => item.id !== song.id),
-      ].slice(0, 8);
+      setRecentSongIds((prev) => [
+        song.id,
+        ...prev.filter((id) => id !== song.id),
+      ].slice(0, 12));
 
-      setRecentHistory({ userId: user.id, items: next });
-      try {
-        localStorage.setItem(`moodify_recent_${user.id}`, JSON.stringify(next));
-      } catch {
-        // Ignore storage quota errors
+      const { error } = await supabase.from("listening_history").upsert(
+        {
+          user_id: user.id,
+          song_id: song.id,
+          played_at: new Date().toISOString(),
+        },
+        { onConflict: "user_id,song_id" }
+      );
+
+      if (error) {
+        console.error("Listening history upsert error:", error);
       }
     },
-    [recentlyPlayed, user]
+    [user]
   );
 
   const getAudioUrl = (song) => {
@@ -417,9 +571,13 @@ function App() {
 
   // OPEN SPOTIFY OR JIOSAAVN LINK
   const openExternalSong = useCallback(
-    (song) => {
+    (song, queueSongs = null, label = "") => {
+      setPlaybackError("");
+
       if (!song.external_url) {
-        alert("No Spotify or JioSaavn link is available for this song.");
+        setPlaybackError(
+          `"${song.title}" does not have a Spotify or JioSaavn link.`
+        );
         return;
       }
 
@@ -438,28 +596,30 @@ function App() {
         );
 
         if (url.protocol !== "https:" || !validHost) {
-          alert("This is not a valid Spotify or JioSaavn link.");
+          setPlaybackError("This is not a valid Spotify or JioSaavn link.");
           return;
         }
 
-        const newWindow = window.open(
-          url.href,
-          "_blank",
-          "noopener,noreferrer"
-        );
-
-        if (!newWindow) {
-          alert("Your browser blocked the new tab. Please allow pop-ups.");
-          return;
+        if (Array.isArray(queueSongs) && queueSongs.length > 0) {
+          setPlaybackQueue(queueSongs);
+          if (label) setQueueLabel(label);
         }
 
+        window.open(url.href, "_blank", "noopener,noreferrer");
+
+        if (audioRef.current) {
+          audioRef.current.pause();
+          audioRef.current.removeAttribute("src");
+          audioRef.current.load();
+        }
+        setAudioLoading(false);
         setCurrentSong(song);
         setIsPlaying(false);
         setCurrentTime(0);
         setDuration(song.duration_seconds || 0);
         recordRecentlyPlayed(song);
       } catch {
-        alert("The song link is invalid. Please check the URL.");
+        setPlaybackError("The song link is invalid. Please check the URL.");
       }
     },
     [recordRecentlyPlayed]
@@ -467,36 +627,71 @@ function App() {
 
   // PLAY AUDIO OR OPEN EXTERNAL SONG
   const playSong = useCallback(
-    async (song) => {
+    async (
+      song,
+      queueSongs = null,
+      label = "",
+      { pushHistory = true } = {}
+    ) => {
       if (!song) return;
+      setPlaybackError("");
+
+      const previousSong = currentSongRef.current;
+      if (pushHistory && previousSong && previousSong.id !== song.id) {
+        setPlayHistoryStack((prev) => [...prev.slice(-49), previousSong]);
+      }
+
+      if (Array.isArray(queueSongs) && queueSongs.length > 0) {
+        setPlaybackQueue(queueSongs);
+        if (label) setQueueLabel(label);
+      }
 
       if (song.external_url && !song.isLocal) {
-        openExternalSong(song);
+        openExternalSong(song, queueSongs, label);
         return;
       }
 
       const audioUrl = song.audioUrl || getAudioUrl(song);
 
       if (!audioUrl) {
-        alert(`"${song.title}" does not have an audio file.`);
+        setAudioLoading(false);
+        setIsPlaying(false);
+        setPlaybackError(
+          `"${song.title}" does not have a playable audio file or external link.`
+        );
         return;
       }
 
       setCurrentSong({ ...song, audioUrl });
       setCurrentTime(0);
+      setDuration(song.duration_seconds || 0);
       recordRecentlyPlayed(song);
 
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current.src = audioUrl;
         audioRef.current.volume = volume;
+        setAudioLoading(true);
 
         try {
           await audioRef.current.play();
           setIsPlaying(true);
+          setAudioLoading(false);
+          if (
+            Number.isFinite(audioRef.current.duration) &&
+            audioRef.current.duration > 0
+          ) {
+            setDuration(audioRef.current.duration);
+          }
         } catch (error) {
-          console.error("Audio playback error:", error);
+          setAudioLoading(false);
           setIsPlaying(false);
+          if (error?.name !== "AbortError") {
+            console.error("Audio playback error:", error);
+            setPlaybackError(
+              `Unable to play "${song.title}". The audio stream may be unavailable or blocked by your browser.`
+            );
+          }
         }
       }
     },
@@ -504,8 +699,14 @@ function App() {
   );
 
   const togglePlay = async () => {
+    setPlaybackError("");
+
     if (!currentSong) {
-      if (activeQueue.length > 0) playSong(activeQueue[0]);
+      if (effectiveQueue.length > 0) {
+        playSong(effectiveQueue[0], effectiveQueue, queueLabel || "Up Next");
+      } else {
+        setPlaybackError("No playable tracks in your current view yet.");
+      }
       return;
     }
 
@@ -521,73 +722,188 @@ function App() {
       setIsPlaying(false);
     } else {
       try {
+        setAudioLoading(true);
         await audioRef.current.play();
         setIsPlaying(true);
+        setAudioLoading(false);
       } catch (error) {
-        console.error("Playback error:", error);
+        setAudioLoading(false);
         setIsPlaying(false);
+        if (error?.name !== "AbortError") {
+          console.error("Playback error:", error);
+          setPlaybackError("Playback could not start. Please try again.");
+        }
       }
     }
   };
 
-  const playNext = useCallback(() => {
-    if (activeQueue.length === 0) return;
-    if (!currentSong) {
-      playSong(activeQueue[0]);
-      return;
-    }
+  const playNext = useCallback(
+    (fromEnded = false) => {
+      if (effectiveQueue.length === 0) return;
 
-    const currentIndex = activeQueue.findIndex(
-      (song) => song.id === currentSong.id
-    );
-    const nextIndex =
-      currentIndex === -1 ? 0 : (currentIndex + 1) % activeQueue.length;
+      if (!currentSong) {
+        playSong(effectiveQueue[0], effectiveQueue, queueLabel);
+        return;
+      }
 
-    playSong(activeQueue[nextIndex]);
-  }, [activeQueue, currentSong, playSong]);
+      if (isShuffled) {
+        if (effectiveQueue.length === 1) {
+          if (fromEnded && repeatMode === "off") {
+            setIsPlaying(false);
+            return;
+          }
+          playSong(effectiveQueue[0], null, "", { pushHistory: false });
+          return;
+        }
+
+        const candidates = effectiveQueue.filter(
+          (song) => song.id !== currentSong.id
+        );
+        const randomSong =
+          candidates[Math.floor(Math.random() * candidates.length)];
+        playSong(randomSong, null, "", { pushHistory: true });
+        return;
+      }
+
+      const currentIndex = effectiveQueue.findIndex(
+        (song) => song.id === currentSong.id
+      );
+
+      if (currentIndex === effectiveQueue.length - 1) {
+        if (fromEnded && repeatMode === "off") {
+          setIsPlaying(false);
+          return;
+        }
+        playSong(effectiveQueue[0], null, "", { pushHistory: true });
+        return;
+      }
+
+      const nextIndex = currentIndex === -1 ? 0 : currentIndex + 1;
+      playSong(effectiveQueue[nextIndex], null, "", { pushHistory: true });
+    },
+    [currentSong, effectiveQueue, isShuffled, playSong, queueLabel, repeatMode]
+  );
 
   const playPrevious = useCallback(() => {
-    if (activeQueue.length === 0) return;
-    if (!currentSong) {
-      playSong(activeQueue[0]);
+    if (effectiveQueue.length === 0 && playHistoryStack.length === 0) return;
+
+    if (audioRef.current && audioRef.current.currentTime > 3) {
+      audioRef.current.currentTime = 0;
+      setCurrentTime(0);
       return;
     }
 
-    const currentIndex = activeQueue.findIndex(
+    if (playHistoryStack.length > 0) {
+      const previousSong = playHistoryStack[playHistoryStack.length - 1];
+      setPlayHistoryStack((prev) => prev.slice(0, -1));
+      playSong(previousSong, null, "", { pushHistory: false });
+      return;
+    }
+
+    if (!currentSong) {
+      playSong(effectiveQueue[0], effectiveQueue, queueLabel);
+      return;
+    }
+
+    const currentIndex = effectiveQueue.findIndex(
       (song) => song.id === currentSong.id
     );
     const previousIndex =
-      currentIndex <= 0 ? activeQueue.length - 1 : currentIndex - 1;
+      currentIndex <= 0 ? effectiveQueue.length - 1 : currentIndex - 1;
 
-    playSong(activeQueue[previousIndex]);
-  }, [activeQueue, currentSong, playSong]);
+    playSong(effectiveQueue[previousIndex], null, "", { pushHistory: false });
+  }, [currentSong, effectiveQueue, playHistoryStack, playSong, queueLabel]);
 
   useEffect(() => {
-    playNextRef.current = playNext;
+    playNextRef.current = () => playNext(true);
   }, [playNext]);
 
-  // AUDIO EVENTS
+  const hasAuthenticatedUser = Boolean(user);
+
+  // AUDIO EVENTS (TIME, DURATION, LOADING, ERROR, REPEAT ONE / NEXT)
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
 
     const updateTime = () => setCurrentTime(audio.currentTime);
-    const updateDuration = () => setDuration(audio.duration || 0);
+    const updateDuration = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        setDuration(audio.duration);
+      }
+    };
+    const handleLoadStart = () => setAudioLoading(true);
+    const handleWaiting = () => setAudioLoading(true);
+    const handleCanPlay = () => {
+      setAudioLoading(false);
+      setPlaybackError("");
+      updateDuration();
+    };
+    const handlePlayEvent = () => {
+      setAudioLoading(false);
+      setIsPlaying(true);
+      updateDuration();
+    };
+    const handlePauseEvent = () => setIsPlaying(false);
+    const handleError = () => {
+      setAudioLoading(false);
+      setIsPlaying(false);
+      setPlaybackError(
+        "Unable to load or play this audio track. Please try another song."
+      );
+    };
     const handleEnded = () => {
+      if (repeatModeRef.current === "one") {
+        audio.currentTime = 0;
+        setCurrentTime(0);
+        audio.play().catch(() => {
+          setIsPlaying(false);
+          setPlaybackError("Unable to repeat track.");
+        });
+        return;
+      }
       setIsPlaying(false);
       playNextRef.current();
     };
 
     audio.addEventListener("timeupdate", updateTime);
     audio.addEventListener("loadedmetadata", updateDuration);
+    audio.addEventListener("durationchange", updateDuration);
+    audio.addEventListener("loadstart", handleLoadStart);
+    audio.addEventListener("waiting", handleWaiting);
+    audio.addEventListener("canplay", handleCanPlay);
+    audio.addEventListener("playing", handlePlayEvent);
+    audio.addEventListener("pause", handlePauseEvent);
+    audio.addEventListener("error", handleError);
     audio.addEventListener("ended", handleEnded);
 
     return () => {
       audio.removeEventListener("timeupdate", updateTime);
       audio.removeEventListener("loadedmetadata", updateDuration);
+      audio.removeEventListener("durationchange", updateDuration);
+      audio.removeEventListener("loadstart", handleLoadStart);
+      audio.removeEventListener("waiting", handleWaiting);
+      audio.removeEventListener("canplay", handleCanPlay);
+      audio.removeEventListener("playing", handlePlayEvent);
+      audio.removeEventListener("pause", handlePauseEvent);
+      audio.removeEventListener("error", handleError);
       audio.removeEventListener("ended", handleEnded);
     };
-  }, []);
+  }, [checkingAuth, hasAuthenticatedUser]);
+
+  const cycleRepeatMode = () => {
+    setRepeatMode((prev) =>
+      prev === "off" ? "all" : prev === "all" ? "one" : "off"
+    );
+  };
+
+  const handleRemoveFromQueue = (songId) => {
+    setPlaybackQueue((prev) => prev.filter((item) => item.id !== songId));
+  };
+
+  const handleClearQueue = () => {
+    setPlaybackQueue([]);
+    setQueueLabel("");
+  };
 
   const handleSeek = (event) => {
     if (!audioRef.current || !duration) return;
@@ -602,22 +918,261 @@ function App() {
     if (audioRef.current) audioRef.current.volume = newVolume;
   };
 
-  // FAVORITES
-  const toggleFavorite = (songId) => {
-    setFavorites((previousFavorites) => {
-      const updatedFavorites = previousFavorites.includes(songId)
-        ? previousFavorites.filter((id) => id !== songId)
-        : [...previousFavorites, songId];
+  // FAVORITES (SUPABASE USER_FAVORITES WITH RLS)
+  const toggleFavorite = async (songId) => {
+    if (!user || !songId || String(songId).startsWith("local-")) return;
 
-      localStorage.setItem(
-        "moodify_favorites",
-        JSON.stringify(updatedFavorites)
-      );
-      return updatedFavorites;
-    });
+    const alreadyFav = favorites.includes(songId);
+    const previousFavorites = favorites;
+    const nextFavorites = alreadyFav
+      ? favorites.filter((id) => id !== songId)
+      : [songId, ...favorites];
+
+    setFavorites(nextFavorites);
+
+    if (alreadyFav) {
+      const { error } = await supabase
+        .from("user_favorites")
+        .delete()
+        .eq("user_id", user.id)
+        .eq("song_id", songId);
+
+      if (error) {
+        console.error("Remove favorite error:", error);
+        setFavorites(previousFavorites);
+        showToast("Could not remove favorite. Please try again.");
+      } else {
+        showToast("Removed from Favorites");
+      }
+    } else {
+      const { error } = await supabase
+        .from("user_favorites")
+        .insert({ user_id: user.id, song_id: songId });
+
+      if (error && error.code !== "23505") {
+        console.error("Add favorite error:", error.message || error);
+        setFavorites(previousFavorites);
+        showToast("Could not save favorite. Please try again.");
+      } else {
+        showToast("Saved to Favorites");
+      }
+    }
   };
 
   const isFavorite = (songId) => favorites.includes(songId);
+
+  // PLAYLIST CRUD (SUPABASE PLAYLISTS & PLAYLIST_SONGS WITH RLS)
+  const handleCreatePlaylist = async ({ name, description = "", cover_url = null }) => {
+    if (!user || !name?.trim()) return null;
+
+    const { data, error } = await supabase
+      .from("playlists")
+      .insert({
+        user_id: user.id,
+        name: name.trim(),
+        description: description?.trim() || null,
+        cover_url,
+        is_public: false,
+      })
+      .select("id, user_id, name, description, cover_url, is_public, created_at")
+      .single();
+
+    if (error) {
+      console.error("Create playlist error:", error);
+      showToast("Unable to create playlist.");
+      return null;
+    }
+
+    const createdPlaylist = { ...data, playlist_songs: [] };
+    setPlaylists((prev) => [createdPlaylist, ...prev]);
+    showToast(`Created playlist "${data.name}"`);
+    return createdPlaylist;
+  };
+
+  const handleRenamePlaylist = async (playlistId, { name, description }) => {
+    if (!user || !playlistId || !name?.trim()) return false;
+
+    const { data, error } = await supabase
+      .from("playlists")
+      .update({
+        name: name.trim(),
+        description: description?.trim() || null,
+      })
+      .eq("id", playlistId)
+      .eq("user_id", user.id)
+      .select("id, name, description")
+      .single();
+
+    if (error) {
+      console.error("Rename playlist error:", error);
+      showToast("Unable to update playlist.");
+      return false;
+    }
+
+    setPlaylists((prev) =>
+      prev.map((pl) =>
+        pl.id === playlistId
+          ? { ...pl, name: data.name, description: data.description }
+          : pl
+      )
+    );
+    showToast(`Updated playlist "${data.name}"`);
+    return true;
+  };
+
+  const handleDeletePlaylist = async (playlistId) => {
+    if (!user || !playlistId) return false;
+
+    const { error: songsErr } = await supabase
+      .from("playlist_songs")
+      .delete()
+      .eq("playlist_id", playlistId);
+
+    if (songsErr) {
+      console.error("Delete playlist songs error:", songsErr);
+      showToast("Unable to delete playlist tracks.");
+      return false;
+    }
+
+    const { error } = await supabase
+      .from("playlists")
+      .delete()
+      .eq("id", playlistId)
+      .eq("user_id", user.id);
+
+    if (error) {
+      console.error("Delete playlist error:", error);
+      showToast("Unable to delete playlist.");
+      return false;
+    }
+
+    setPlaylists((prev) => prev.filter((pl) => pl.id !== playlistId));
+    showToast("Playlist deleted");
+    return true;
+  };
+
+  const handleAddSongToPlaylist = async (playlistId, song) => {
+    if (!user || !playlistId || !song || song.isLocal) return false;
+
+    const target = playlists.find((pl) => pl.id === playlistId);
+    const existingEntries = target?.playlist_songs || [];
+    if (existingEntries.some((entry) => entry.song_id === song.id)) {
+      showToast(`"${song.title}" is already in this playlist.`);
+      return false;
+    }
+
+    const nextPosition =
+      existingEntries.reduce(
+        (maxPos, entry) => Math.max(maxPos, entry.position ?? 0),
+        -1
+      ) + 1;
+
+    const { data, error } = await supabase
+      .from("playlist_songs")
+      .insert({
+        playlist_id: playlistId,
+        song_id: song.id,
+        position: nextPosition,
+      })
+      .select("id, song_id, position, added_at")
+      .single();
+
+    if (error) {
+      console.error("Add song to playlist error:", error);
+      showToast("Could not add song to playlist.");
+      return false;
+    }
+
+    setPlaylists((prev) =>
+      prev.map((pl) =>
+        pl.id === playlistId
+          ? {
+              ...pl,
+              cover_url: pl.cover_url || song.cover_url || null,
+              playlist_songs: [...(pl.playlist_songs || []), data],
+            }
+          : pl
+      )
+    );
+    showToast(`Added "${song.title}" to playlist`);
+    return true;
+  };
+
+  const handleCreateAndAddSong = async (playlistName, song) => {
+    const created = await handleCreatePlaylist({
+      name: playlistName,
+      cover_url: song?.cover_url || null,
+    });
+    if (created && song) {
+      await handleAddSongToPlaylist(created.id, song);
+    }
+  };
+
+  const handleRemoveSongFromPlaylist = async (playlistId, entryId) => {
+    if (!user || !playlistId || !entryId) return false;
+
+    const { error } = await supabase
+      .from("playlist_songs")
+      .delete()
+      .eq("id", entryId)
+      .eq("playlist_id", playlistId);
+
+    if (error) {
+      console.error("Remove song from playlist error:", error);
+      showToast("Could not remove song from playlist.");
+      return false;
+    }
+
+    setPlaylists((prev) =>
+      prev.map((pl) =>
+        pl.id === playlistId
+          ? {
+              ...pl,
+              playlist_songs: (pl.playlist_songs || []).filter(
+                (entry) => entry.id !== entryId
+              ),
+            }
+          : pl
+      )
+    );
+    showToast("Song removed from playlist");
+    return true;
+  };
+
+  const handleSaveProfile = async (updates) => {
+    if (!user) return { error: "Please sign in again." };
+
+    const { data, error } = await supabase
+      .from("profiles")
+      .upsert(
+        {
+          id: user.id,
+          full_name: updates.full_name,
+          username: updates.username,
+          avatar_url: updates.avatar_url,
+          favorite_mood_id: updates.favorite_mood_id,
+        },
+        { onConflict: "id" }
+      )
+      .select("id, full_name, username, avatar_url, favorite_mood_id")
+      .single();
+
+    if (error) {
+      console.error("Profile save error:", error);
+      return { error: error.message || "Unable to save profile." };
+    }
+
+    const { error: authErr } = await supabase.auth.updateUser({
+      data: { full_name: updates.full_name },
+    });
+    if (authErr) {
+      console.warn("Auth metadata update warning:", authErr);
+    }
+
+    setProfile(data);
+    showToast("Profile updated");
+    return { data };
+  };
 
   const openSpotifySearch = useCallback((song) => {
     const searchText = `${song.title || ""} ${song.artist || ""}`.trim();
@@ -629,10 +1184,10 @@ function App() {
   }, []);
 
   const handlePlayRecommendedSong = useCallback(
-    (song) => {
+    (song, queueSongs = null, label = "Moodify AI") => {
       if (!song) return;
       if (song.external_url || song.audio_url || song.storage_path) {
-        playSong(song);
+        playSong(song, queueSongs, label);
       } else {
         openSpotifySearch(song);
       }
@@ -760,43 +1315,115 @@ function App() {
     updateAiMessages([]);
   };
 
-  const handleSaveAiPlaylist = (playlist) => {
-    if (!user || !playlist) return;
-    if (savedAiPlaylists.some((item) => item.key === playlist.key)) return;
+  const handleSaveAiPlaylist = async (playlist) => {
+    if (!user || !playlist || savedAiKeys.includes(playlist.key)) return;
 
-    const next = [playlist, ...savedAiPlaylists];
-    setSavedPlaylistsState({ userId: user.id, items: next });
-    try {
-      localStorage.setItem(
-        `moodify_saved_ai_playlists_${user.id}`,
-        JSON.stringify(next)
-      );
-    } catch {
-      // Ignore storage quota errors
+    const created = await handleCreatePlaylist({
+      name: playlist.name || "Moodify AI Mix",
+      description:
+        playlist.description || "Curated with Moodify AI",
+      cover_url: playlist.recommendations?.[0]?.cover_url || null,
+    });
+
+    if (!created) return;
+
+    const validRecs = (playlist.recommendations || []).filter(
+      (song) => song?.id && !String(song.id).startsWith("local-")
+    );
+
+    if (validRecs.length > 0) {
+      const rows = validRecs.map((song, index) => ({
+        playlist_id: created.id,
+        song_id: song.id,
+        position: index,
+      }));
+
+      const { data: insertedSongs, error: insertErr } = await supabase
+        .from("playlist_songs")
+        .insert(rows)
+        .select("id, song_id, position, added_at");
+
+      if (insertErr) {
+        console.error("Save AI playlist songs error:", insertErr);
+        showToast("Playlist created, but some songs could not be saved.");
+      } else {
+        setPlaylists((prev) =>
+          prev.map((pl) =>
+            pl.id === created.id
+              ? { ...pl, playlist_songs: insertedSongs || [] }
+              : pl
+          )
+        );
+      }
     }
+
+    setSavedAiKeys((prev) => [...prev, playlist.key]);
+    showToast(`Saved "${created.name}" to My Playlists`);
   };
 
-  // LOCAL MP3 UPLOAD
+  // LOCAL MP3 UPLOAD (WITH BLOB TRACKING & VALIDATION)
   const handleLocalSongUpload = (event) => {
     const files = Array.from(event.target.files || []);
-    const newSongs = files
-      .filter((file) => file.type.startsWith("audio/"))
-      .map((file, index) => ({
+    const audioFiles = files.filter((file) => file.type.startsWith("audio/"));
+    const hasInvalid = audioFiles.length < files.length;
+
+    if (audioFiles.length === 0) {
+      if (hasInvalid) {
+        setPlaybackError("Please select valid audio files (MP3, WAV, OGG, M4A).");
+      }
+      event.target.value = "";
+      return;
+    }
+
+    if (hasInvalid) {
+      setPlaybackError("Some non-audio files were skipped.");
+    } else {
+      setPlaybackError("");
+    }
+
+    const newSongs = audioFiles.map((file, index) => {
+      const blobUrl = URL.createObjectURL(file);
+      localBlobUrlsRef.current.add(blobUrl);
+      return {
         id: `local-${Date.now()}-${index}`,
         title: file.name.replace(/\.[^/.]+$/, ""),
         artistName: "Local Audio",
         cover_url: null,
-        audioUrl: URL.createObjectURL(file),
+        audioUrl: blobUrl,
         isLocal: true,
-      }));
+      };
+    });
 
-    if (newSongs.length > 0) {
-      setLocalSongs((previous) => [...previous, ...newSongs]);
-      setActiveSection("local");
-      playSong(newSongs[0]);
-    }
+    const updatedLocalSongs = [...localSongs, ...newSongs];
+    setLocalSongs(updatedLocalSongs);
+    setActiveSection("local");
+    playSong(newSongs[0], updatedLocalSongs, "Local Songs");
 
     event.target.value = "";
+  };
+
+  const handleRemoveLocalSong = (song) => {
+    if (!song) return;
+    if (song.audioUrl && song.audioUrl.startsWith("blob:")) {
+      URL.revokeObjectURL(song.audioUrl);
+      localBlobUrlsRef.current.delete(song.audioUrl);
+    }
+
+    setLocalSongs((prev) => prev.filter((item) => item.id !== song.id));
+    setPlaybackQueue((prev) => prev.filter((item) => item.id !== song.id));
+
+    if (currentSong?.id === song.id) {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.removeAttribute("src");
+        audioRef.current.load();
+      }
+      setCurrentSong(null);
+      setIsPlaying(false);
+      setAudioLoading(false);
+      setCurrentTime(0);
+      setDuration(0);
+    }
   };
 
   const handlePlayMood = (moodName) => {
@@ -804,7 +1431,7 @@ function App() {
       (song) => getMoodName(song).toLowerCase() === moodName.toLowerCase()
     );
     if (matching.length > 0) {
-      playSong(matching[0]);
+      playSong(matching[0], matching, `${moodName} Mix`);
     }
   };
 
@@ -831,12 +1458,30 @@ function App() {
   };
 
   const handleLogout = async () => {
-    if (audioRef.current) audioRef.current.pause();
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.removeAttribute("src");
+    }
+    localBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    localBlobUrlsRef.current.clear();
+
     setIsPlaying(false);
+    setAudioLoading(false);
+    setPlaybackError("");
     setSongs([]);
-    setRecentHistory({ userId: null, items: [] });
+    setFavorites([]);
+    setRecentSongIds([]);
+    setPlaylists([]);
+    setProfile(null);
+    setMoodOptions([]);
+    setPlaylistModalState({ mode: null, song: null, targetPlaylist: null });
+    setLocalSongs([]);
+    setPlaybackQueue([]);
+    setQueueLabel("");
+    setPlayHistoryStack([]);
+    setQueueOpen(false);
     setAiChatState({ userId: null, messages: [] });
-    setSavedPlaylistsState({ userId: null, items: [] });
+    setSavedAiKeys([]);
     setCurrentSong(null);
     setActiveSection("home");
     try {
@@ -846,10 +1491,25 @@ function App() {
     }
   };
 
-  const savedPlaylistKeys = useMemo(
-    () => savedAiPlaylists.map((pl) => pl.key),
-    [savedAiPlaylists]
-  );
+  // Dynamic browser tab title for branding & now-playing UX
+  useEffect(() => {
+    if (!user) {
+      document.title = "Sign In — Moodify";
+      return;
+    }
+
+    if (currentSong && isPlaying) {
+      const artist =
+        getArtistName(currentSong) === "Unknown Artist"
+          ? currentSong.artistName || "Moodify"
+          : getArtistName(currentSong);
+      document.title = `${currentSong.title} · ${artist} — Moodify`;
+      return;
+    }
+
+    const sectionTitle = SECTION_TITLES[activeSection] || "Music";
+    document.title = `Moodify — ${sectionTitle}`;
+  }, [activeSection, currentSong, isPlaying, user]);
 
   if (checkingAuth) {
     return (
@@ -860,7 +1520,20 @@ function App() {
     );
   }
 
-  if (!user) return <Login />;
+  if (!user) {
+    return (
+      <Suspense
+        fallback={
+          <div className="loading-screen">
+            <div className="loading-spinner" />
+            <p>Loading Moodify...</p>
+          </div>
+        }
+      >
+        <Login />
+      </Suspense>
+    );
+  }
 
   const renderAIAssistantSection = (compact = false) => (
     <AIAssistantPage
@@ -873,7 +1546,7 @@ function App() {
       error={aiError}
       selectedMood={selectedMood}
       currentSongId={currentSong?.id}
-      savedPlaylistKeys={savedPlaylistKeys}
+      savedPlaylistKeys={savedAiKeys}
       onSavePlaylist={handleSaveAiPlaylist}
       isFavorite={isFavorite}
       getArtistName={getArtistName}
@@ -882,12 +1555,13 @@ function App() {
       onToggleFavorite={toggleFavorite}
       onOpenExternal={openExternalSong}
       onInspectSong={setInspectedSong}
+      onAddToPlaylist={(song) =>
+        setPlaylistModalState({ mode: "pick-playlist", song, targetPlaylist: null })
+      }
       compact={compact}
       onOpenFullAssistant={() => setActiveSection("ai")}
     />
   );
-
-  const canSeek = Boolean(currentSong && !currentSong.external_url && duration > 0);
 
   return (
     <div className="app-shell">
@@ -897,6 +1571,7 @@ function App() {
         activeSection={activeSection}
         onSelectSection={setActiveSection}
         songsCount={activeSongs.length}
+        playlistsCount={playlists.length}
         favoritesCount={favorites.length}
         localSongsCount={localSongs.length}
         onLocalSongUpload={handleLocalSongUpload}
@@ -908,6 +1583,7 @@ function App() {
       <div className="workspace-area">
         <TopNav
           user={user}
+          profile={profile}
           searchQuery={searchQuery}
           onSearchChange={handleSearchChange}
           onSearchSubmit={() => setActiveSection("search")}
@@ -953,7 +1629,11 @@ function App() {
                       className="moodify-btn moodify-btn-secondary"
                       onClick={() => {
                         if (filteredMoodSongs.length > 0) {
-                          playSong(filteredMoodSongs[0]);
+                          playSong(
+                            filteredMoodSongs[0],
+                            filteredMoodSongs,
+                            `${selectedMood} Mix`
+                          );
                         }
                       }}
                       disabled={filteredMoodSongs.length === 0}
@@ -987,10 +1667,29 @@ function App() {
                         language={song.language}
                         isFavorite={isFavorite(song.id)}
                         isCurrent={currentSong?.id === song.id}
-                        onPlay={playSong}
+                        onPlay={(selected) =>
+                          playSong(
+                            selected,
+                            recentlyPlayed.slice(0, 4),
+                            "Recently Played"
+                          )
+                        }
                         onToggleFavorite={toggleFavorite}
-                        onOpenExternal={openExternalSong}
+                        onOpenExternal={(selected) =>
+                          openExternalSong(
+                            selected,
+                            recentlyPlayed.slice(0, 4),
+                            "Recently Played"
+                          )
+                        }
                         onInspect={setInspectedSong}
+                        onAddToPlaylist={(selected) =>
+                          setPlaylistModalState({
+                            mode: "pick-playlist",
+                            song: selected,
+                            targetPlaylist: null,
+                          })
+                        }
                       />
                     ))}
                   </div>
@@ -1001,10 +1700,8 @@ function App() {
                     </div>
                     <h3>No recent playback history yet</h3>
                     <p>
-                      Play any track below to build your browser playback history.
-                      Cross-device history is not implemented yet because a
-                      Supabase <code>listening_history</code> table is not
-                      configured.
+                      Play any track below to record your playback history in
+                      Supabase so you can jump back in across devices.
                     </p>
                   </div>
                 )}
@@ -1077,10 +1774,29 @@ function App() {
                         language={song.language}
                         isFavorite={isFavorite(song.id)}
                         isCurrent={currentSong?.id === song.id}
-                        onPlay={playSong}
+                        onPlay={(selected) =>
+                          playSong(
+                            selected,
+                            filteredMoodSongs,
+                            `${selectedMood} Mix`
+                          )
+                        }
                         onToggleFavorite={toggleFavorite}
-                        onOpenExternal={openExternalSong}
+                        onOpenExternal={(selected) =>
+                          openExternalSong(
+                            selected,
+                            filteredMoodSongs,
+                            `${selectedMood} Mix`
+                          )
+                        }
                         onInspect={setInspectedSong}
+                        onAddToPlaylist={(selected) =>
+                          setPlaylistModalState({
+                            mode: "pick-playlist",
+                            song: selected,
+                            targetPlaylist: null,
+                          })
+                        }
                       />
                     ))}
                   </div>
@@ -1128,10 +1844,25 @@ function App() {
                         language={song.language}
                         isFavorite={isFavorite(song.id)}
                         isCurrent={currentSong?.id === song.id}
-                        onPlay={playSong}
+                        onPlay={(selected) =>
+                          playSong(selected, trendingSongs, "Trending Music")
+                        }
                         onToggleFavorite={toggleFavorite}
-                        onOpenExternal={openExternalSong}
+                        onOpenExternal={(selected) =>
+                          openExternalSong(
+                            selected,
+                            trendingSongs,
+                            "Trending Music"
+                          )
+                        }
                         onInspect={setInspectedSong}
+                        onAddToPlaylist={(selected) =>
+                          setPlaylistModalState({
+                            mode: "pick-playlist",
+                            song: selected,
+                            targetPlaylist: null,
+                          })
+                        }
                       />
                     ))}
                   </div>
@@ -1170,7 +1901,12 @@ function App() {
                       >
                         <div className="artist-avatar-wrap">
                           {artist.image_url ? (
-                            <img src={artist.image_url} alt={artist.name} />
+                            <img
+                              src={artist.image_url}
+                              alt={artist.name}
+                              loading="lazy"
+                              decoding="async"
+                            />
                           ) : (
                             <span className="artist-initial">
                               {artist.name.charAt(0).toUpperCase()}
@@ -1195,53 +1931,71 @@ function App() {
 
           {/* SEARCH VIEW */}
           {activeSection === "search" && (
-            <SearchPage
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-              selectedLanguage={selectedLanguage}
-              onSelectLanguage={setSelectedLanguage}
-              selectedMoodFilter={selectedMoodFilter}
-              onSelectMoodFilter={setSelectedMoodFilter}
-              selectedArtist={selectedArtist}
-              onClearArtist={() => setSelectedArtist(null)}
-              onSelectArtist={handleSelectArtist}
-              languages={SUPPORTED_LANGUAGES}
-              languageCounts={languageCounts}
-              moodOptions={MOOD_DEFINITIONS.map((m) => m.name)}
-              artists={popularArtists}
-              results={searchResults}
-              currentSongId={currentSong?.id}
-              isFavorite={isFavorite}
-              getArtistName={getArtistName}
-              getMoodName={getMoodName}
-              onPlay={playSong}
-              onToggleFavorite={toggleFavorite}
-              onOpenExternal={openExternalSong}
-              onInspectSong={setInspectedSong}
-              onResetFilters={handleResetSearchFilters}
-            />
+            <Suspense fallback={<div className="empty-state">Loading Search...</div>}>
+              <SearchPage
+                searchQuery={searchQuery}
+                onSearchChange={setSearchQuery}
+                selectedLanguage={selectedLanguage}
+                onSelectLanguage={setSelectedLanguage}
+                selectedMoodFilter={selectedMoodFilter}
+                onSelectMoodFilter={setSelectedMoodFilter}
+                selectedArtist={selectedArtist}
+                onClearArtist={() => setSelectedArtist(null)}
+                onSelectArtist={handleSelectArtist}
+                languages={SUPPORTED_LANGUAGES}
+                languageCounts={languageCounts}
+                moodOptions={MOOD_DEFINITIONS.map((m) => m.name)}
+                artists={popularArtists}
+                results={searchResults}
+                currentSongId={currentSong?.id}
+                isFavorite={isFavorite}
+                getArtistName={getArtistName}
+                getMoodName={getMoodName}
+                onPlay={playSong}
+                onToggleFavorite={toggleFavorite}
+                onOpenExternal={openExternalSong}
+                onInspectSong={setInspectedSong}
+                onAddToPlaylist={(song) =>
+                  setPlaylistModalState({
+                    mode: "pick-playlist",
+                    song,
+                    targetPlaylist: null,
+                  })
+                }
+                onResetFilters={handleResetSearchFilters}
+              />
+            </Suspense>
           )}
 
           {/* MUSIC LIBRARY VIEW */}
           {activeSection === "library" && (
-            <LibraryPage
-              songs={activeSongs}
-              recentlyPlayed={recentlyPlayed}
-              recommendedSongs={filteredMoodSongs}
-              selectedMood={selectedMood}
-              artists={popularArtists}
-              languages={SUPPORTED_LANGUAGES}
-              languageCounts={languageCounts}
-              currentSongId={currentSong?.id}
-              isFavorite={isFavorite}
-              getArtistName={getArtistName}
-              getMoodName={getMoodName}
-              onPlay={playSong}
-              onToggleFavorite={toggleFavorite}
-              onOpenExternal={openExternalSong}
-              onInspectSong={setInspectedSong}
-              onSelectArtist={handleSelectArtist}
-            />
+            <Suspense fallback={<div className="empty-state">Loading Music Library...</div>}>
+              <LibraryPage
+                songs={activeSongs}
+                recentlyPlayed={recentlyPlayed}
+                recommendedSongs={filteredMoodSongs}
+                selectedMood={selectedMood}
+                artists={popularArtists}
+                languages={SUPPORTED_LANGUAGES}
+                languageCounts={languageCounts}
+                currentSongId={currentSong?.id}
+                isFavorite={isFavorite}
+                getArtistName={getArtistName}
+                getMoodName={getMoodName}
+                onPlay={playSong}
+                onToggleFavorite={toggleFavorite}
+                onOpenExternal={openExternalSong}
+                onInspectSong={setInspectedSong}
+                onAddToPlaylist={(song) =>
+                  setPlaylistModalState({
+                    mode: "pick-playlist",
+                    song,
+                    targetPlaylist: null,
+                  })
+                }
+                onSelectArtist={handleSelectArtist}
+              />
+            </Suspense>
           )}
 
           {/* AI MUSIC ASSISTANT VIEW */}
@@ -1249,81 +2003,32 @@ function App() {
 
           {/* MY PLAYLISTS VIEW */}
           {activeSection === "playlists" && (
-            <section className="dashboard-section">
-              <div className="section-header">
-                <div>
-                  <div className="section-label">
-                    <ListMusic size={12} /> MY PLAYLISTS
-                  </div>
-                  <h2>Your Saved AI Playlists</h2>
-                </div>
-                <span className="section-count">
-                  {savedAiPlaylists.length}{" "}
-                  {savedAiPlaylists.length === 1 ? "playlist" : "playlists"}
-                </span>
-              </div>
-
-              {savedAiPlaylists.length > 0 ? (
-                <div className="saved-playlists-stack">
-                  {savedAiPlaylists.map((pl) => (
-                    <div key={pl.key} className="saved-playlist-block">
-                      <div className="section-header">
-                        <div>
-                          <div className="section-label">SAVED AI MIX</div>
-                          <h3>{pl.name}</h3>
-                          {pl.description && (
-                            <p className="ai-playlist-desc">{pl.description}</p>
-                          )}
-                        </div>
-                        <span className="section-count">
-                          {pl.recommendations.length} songs
-                        </span>
-                      </div>
-
-                      <div className="song-grid">
-                        {pl.recommendations.map((song) => (
-                          <SongCard
-                            key={`${pl.key}-${song.id}`}
-                            song={song}
-                            artistName={song.artist || getArtistName(song)}
-                            moodName={song.mood || getMoodName(song)}
-                            language={song.language}
-                            isFavorite={isFavorite(song.id)}
-                            isCurrent={currentSong?.id === song.id}
-                            onPlay={handlePlayRecommendedSong}
-                            onToggleFavorite={toggleFavorite}
-                            onOpenExternal={openExternalSong}
-                            onInspect={setInspectedSong}
-                            reason={song.reason}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="empty-state">
-                  <div className="empty-icon">
-                    <ListMusic size={28} />
-                  </div>
-                  <h3>No saved playlists yet</h3>
-                  <p>
-                    Generate a playlist in Moodify AI and click{" "}
-                    <strong>Save Playlist</strong> to store it here. Full
-                    Supabase database persistence for custom playlists will be
-                    wired in Phase 7.
-                  </p>
-                  <button
-                    type="button"
-                    className="moodify-btn moodify-btn-primary empty-cta"
-                    onClick={() => setActiveSection("ai")}
-                  >
-                    <Sparkles size={16} />
-                    <span>Open AI Music Assistant</span>
-                  </button>
-                </div>
-              )}
-            </section>
+            <Suspense fallback={<div className="empty-state">Loading Playlists...</div>}>
+              <PlaylistsPage
+                playlists={playlists}
+                loadingPlaylists={loadingPlaylists}
+                songsById={songsById}
+                currentSongId={currentSong?.id}
+                isFavorite={isFavorite}
+                getArtistName={getArtistName}
+                getMoodName={getMoodName}
+                onCreatePlaylist={handleCreatePlaylist}
+                onRenamePlaylist={handleRenamePlaylist}
+                onDeletePlaylist={handleDeletePlaylist}
+                onRemoveSongFromPlaylist={handleRemoveSongFromPlaylist}
+                onOpenAddSongsModal={(playlist) =>
+                  setPlaylistModalState({
+                    mode: "add-songs",
+                    song: null,
+                    targetPlaylist: playlist,
+                  })
+                }
+                onPlaySong={playSong}
+                onToggleFavorite={toggleFavorite}
+                onInspectSong={setInspectedSong}
+                onGoToAI={() => setActiveSection("ai")}
+              />
+            </Suspense>
           )}
 
           {/* FAVORITES VIEW */}
@@ -1362,10 +2067,21 @@ function App() {
                       language={song.language}
                       isFavorite={true}
                       isCurrent={currentSong?.id === song.id}
-                      onPlay={playSong}
+                      onPlay={(selected) =>
+                        playSong(selected, favoriteSongs, "Favorites")
+                      }
                       onToggleFavorite={toggleFavorite}
-                      onOpenExternal={openExternalSong}
+                      onOpenExternal={(selected) =>
+                        openExternalSong(selected, favoriteSongs, "Favorites")
+                      }
                       onInspect={setInspectedSong}
+                      onAddToPlaylist={(selected) =>
+                        setPlaylistModalState({
+                          mode: "pick-playlist",
+                          song: selected,
+                          targetPlaylist: null,
+                        })
+                      }
                     />
                   ))}
                 </div>
@@ -1418,7 +2134,10 @@ function App() {
                       moodName="Local"
                       isFavorite={false}
                       isCurrent={currentSong?.id === song.id}
-                      onPlay={playSong}
+                      onPlay={(selected) =>
+                        playSong(selected, localSongs, "Local Songs")
+                      }
+                      onRemove={handleRemoveLocalSong}
                     />
                   ))}
                 </div>
@@ -1426,197 +2145,122 @@ function App() {
             </section>
           )}
 
-          {/* SETTINGS VIEW */}
+          {/* PROFILE & SETTINGS VIEW */}
           {activeSection === "settings" && (
-            <section className="dashboard-section">
-              <div className="section-header">
-                <div>
-                  <div className="section-label">ACCOUNT &amp; PREFERENCES</div>
-                  <h2>Settings</h2>
-                </div>
-              </div>
-
-              <div className="settings-grid">
-                <div className="moodify-card settings-card">
-                  <h3>Account Profile</h3>
-                  <div className="settings-row">
-                    <span>Full Name</span>
-                    <strong>
-                      {user.user_metadata?.full_name || "Not set"}
-                    </strong>
-                  </div>
-                  <div className="settings-row">
-                    <span>Email</span>
-                    <strong>{user.email}</strong>
-                  </div>
-                  <div className="settings-row">
-                    <span>Catalogue Tracks</span>
-                    <strong>{activeSongs.length} active songs</strong>
-                  </div>
-                  <button
-                    type="button"
-                    className="moodify-btn moodify-btn-secondary settings-logout"
-                    onClick={handleLogout}
-                  >
-                    Sign Out
-                  </button>
-                </div>
-
-                <div className="moodify-card settings-card">
-                  <h3>Audio &amp; Playback</h3>
-                  <div className="settings-row">
-                    <span>Master Volume</span>
-                    <strong>{Math.round(volume * 100)}%</strong>
-                  </div>
-                  <div className="settings-row">
-                    <span>Favorites Saved</span>
-                    <strong>{favorites.length} songs (browser storage)</strong>
-                  </div>
-                  <div className="settings-row">
-                    <span>AI Assistant Backend</span>
-                    <strong>FastAPI + Google Gemini</strong>
-                  </div>
-                </div>
-              </div>
-            </section>
+            <Suspense fallback={<div className="empty-state">Loading Profile...</div>}>
+              <ProfilePage
+                key={`${user.id}-${profile ? "ready" : "empty"}`}
+                user={user}
+                profile={profile}
+                moodOptions={moodOptions}
+                songsCount={activeSongs.length}
+                favoritesCount={favorites.length}
+                playlistsCount={playlists.length}
+                volume={volume}
+                onSaveProfile={handleSaveProfile}
+                onLogout={handleLogout}
+              />
+            </Suspense>
           )}
         </main>
       </div>
 
+      {/* TOAST NOTIFICATION */}
+      {toastMessage && (
+        <div className="moodify-toast" role="status" aria-live="polite">
+          <span>{toastMessage}</span>
+        </div>
+      )}
+
+      {/* PLAYLIST PICKER / ADD SONGS MODAL */}
+      <Suspense fallback={null}>
+        <PlaylistPickerModal
+          mode={playlistModalState.mode}
+          song={playlistModalState.song}
+          targetPlaylist={
+            playlistModalState.targetPlaylist
+              ? playlists.find(
+                  (pl) => pl.id === playlistModalState.targetPlaylist.id
+                ) || playlistModalState.targetPlaylist
+              : null
+          }
+          playlists={playlists}
+          allSongs={activeSongs}
+          getArtistName={getArtistName}
+          onClose={() =>
+            setPlaylistModalState({ mode: null, song: null, targetPlaylist: null })
+          }
+          onAddSongToPlaylist={handleAddSongToPlaylist}
+          onCreateAndAddSong={handleCreateAndAddSong}
+        />
+      </Suspense>
+
       {/* SONG DETAILS MODAL */}
-      <SongDetailsModal
-        song={inspectedSong}
-        artistName={
-          inspectedSong
-            ? getArtistName(inspectedSong) === "Unknown Artist"
-              ? inspectedSong.artistName || "Unknown Artist"
-              : getArtistName(inspectedSong)
-            : ""
-        }
-        moodName={inspectedSong ? getMoodName(inspectedSong) : ""}
-        isFavorite={inspectedSong ? isFavorite(inspectedSong.id) : false}
-        formatTime={formatTime}
-        onClose={() => setInspectedSong(null)}
-        onPlay={playSong}
+      <Suspense fallback={null}>
+        <SongDetailsModal
+          song={inspectedSong}
+          artistName={
+            inspectedSong
+              ? getArtistName(inspectedSong) === "Unknown Artist"
+                ? inspectedSong.artistName || "Unknown Artist"
+                : getArtistName(inspectedSong)
+              : ""
+          }
+          moodName={inspectedSong ? getMoodName(inspectedSong) : ""}
+          isFavorite={inspectedSong ? isFavorite(inspectedSong.id) : false}
+          formatTime={formatTime}
+          onClose={() => setInspectedSong(null)}
+          onPlay={playSong}
+          onToggleFavorite={toggleFavorite}
+          onOpenExternal={openExternalSong}
+          onAddToPlaylist={(song) =>
+            setPlaylistModalState({
+              mode: "pick-playlist",
+              song,
+              targetPlaylist: null,
+            })
+          }
+        />
+      </Suspense>
+
+      {/* FIXED BOTTOM MUSIC PLAYER & ACTIVE QUEUE */}
+      <MusicPlayer
+        currentSong={currentSong}
+        isPlaying={isPlaying}
+        audioLoading={audioLoading}
+        playbackError={playbackError}
+        onDismissError={() => setPlaybackError("")}
+        currentTime={currentTime}
+        duration={duration}
+        volume={volume}
+        isShuffled={isShuffled}
+        repeatMode={repeatMode}
+        queue={effectiveQueue}
+        queueLabel={queueLabel || "Up Next"}
+        queueOpen={queueOpen}
+        onToggleQueue={() => setQueueOpen((prev) => !prev)}
+        onCloseQueue={() => setQueueOpen(false)}
+        onTogglePlay={togglePlay}
+        onPrevious={playPrevious}
+        onNext={() => playNext(false)}
+        onToggleShuffle={() => setIsShuffled((prev) => !prev)}
+        onCycleRepeat={cycleRepeatMode}
+        onSeek={handleSeek}
+        onVolumeChange={handleVolume}
+        onToggleMute={() => {
+          const nextVol = volume === 0 ? 1 : 0;
+          setVolume(nextVol);
+          if (audioRef.current) audioRef.current.volume = nextVol;
+        }}
+        onPlayFromQueue={(song) => playSong(song)}
+        onRemoveFromQueue={handleRemoveFromQueue}
+        onClearQueue={handleClearQueue}
+        isFavorite={isFavorite}
         onToggleFavorite={toggleFavorite}
         onOpenExternal={openExternalSong}
+        getArtistName={getArtistName}
+        formatTime={formatTime}
       />
-
-      {/* FIXED BOTTOM MUSIC PLAYER */}
-      <footer className="player" aria-label="Music player">
-        <div className="now-playing">
-          <div className="mini-art">
-            {currentSong?.cover_url ? (
-              <img src={currentSong.cover_url} alt={currentSong.title} />
-            ) : (
-              <Music size={20} />
-            )}
-          </div>
-
-          <div className="now-playing-info">
-            <strong>{currentSong?.title || "Choose a track to play"}</strong>
-            <span>
-              {currentSong
-                ? getArtistName(currentSong) === "Unknown Artist"
-                  ? currentSong.artistName || "Unknown Artist"
-                  : getArtistName(currentSong)
-                : "Moodify Studio"}
-            </span>
-          </div>
-
-          {currentSong && !currentSong.isLocal && (
-            <button
-              type="button"
-              className={`player-heart ${
-                isFavorite(currentSong.id) ? "favorite-active" : ""
-              }`}
-              onClick={() => toggleFavorite(currentSong.id)}
-              title="Toggle favorite"
-              aria-label="Toggle favorite"
-            >
-              <Heart
-                size={18}
-                fill={isFavorite(currentSong.id) ? "currentColor" : "none"}
-              />
-            </button>
-          )}
-        </div>
-
-        <div className="player-center">
-          <div className="player-controls">
-            <button
-              type="button"
-              onClick={playPrevious}
-              title="Previous song"
-              aria-label="Previous song"
-            >
-              <SkipBack size={18} />
-            </button>
-
-            <button
-              type="button"
-              className="main-play"
-              onClick={togglePlay}
-              title={isPlaying ? "Pause" : "Play"}
-              aria-label={isPlaying ? "Pause" : "Play"}
-            >
-              {isPlaying ? (
-                <Pause size={18} fill="currentColor" />
-              ) : (
-                <Play size={18} fill="currentColor" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={playNext}
-              title="Next song"
-              aria-label="Next song"
-            >
-              <SkipForward size={18} />
-            </button>
-          </div>
-
-          <div className="progress-container">
-            <span>{formatTime(currentTime)}</span>
-            <input
-              type="range"
-              min="0"
-              max={duration || 0}
-              step="0.1"
-              value={currentTime}
-              onChange={handleSeek}
-              disabled={!canSeek}
-              aria-label="Playback progress"
-            />
-            <span>{formatTime(duration)}</span>
-          </div>
-        </div>
-
-        <div className="volume">
-          <button
-            type="button"
-            className="volume-toggle"
-            onClick={() => {
-              const nextVol = volume === 0 ? 1 : 0;
-              setVolume(nextVol);
-              if (audioRef.current) audioRef.current.volume = nextVol;
-            }}
-            aria-label={volume === 0 ? "Unmute" : "Mute"}
-          >
-            {volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
-          </button>
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.01"
-            value={volume}
-            onChange={handleVolume}
-            aria-label="Volume"
-          />
-        </div>
-      </footer>
     </div>
   );
 }

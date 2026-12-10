@@ -17,6 +17,7 @@ function Sidebar({
   activeSection,
   onSelectSection,
   songsCount,
+  playlistsCount,
   favoritesCount,
   localSongsCount,
   onLocalSongUpload,
@@ -29,10 +30,10 @@ function Sidebar({
     { id: "search", label: "Search", icon: Search },
     { id: "library", label: "Music Library", icon: Disc3, count: songsCount },
     { id: "ai", label: "AI Music Assistant", icon: Sparkles, badge: "AI" },
-    { id: "playlists", label: "My Playlists", icon: ListMusic },
+    { id: "playlists", label: "My Playlists", icon: ListMusic, count: playlistsCount },
     { id: "favorites", label: "Favorites", icon: Heart, count: favoritesCount },
     { id: "local", label: "Local Songs", icon: FileAudio, count: localSongsCount },
-    { id: "settings", label: "Settings", icon: Settings },
+    { id: "settings", label: "Profile & Settings", icon: Settings },
   ];
 
   const handleNavClick = (id) => {

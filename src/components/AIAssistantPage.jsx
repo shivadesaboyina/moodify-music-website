@@ -30,6 +30,7 @@ function AIAssistantPage({
   onToggleFavorite,
   onOpenExternal,
   onInspectSong,
+  onAddToPlaylist,
   compact = false,
   onOpenFullAssistant,
 }) {
@@ -198,7 +199,11 @@ function AIAssistantPage({
                                 type="button"
                                 className="moodify-btn moodify-btn-primary"
                                 onClick={() =>
-                                  onPlaySong(playlist.recommendations[0])
+                                  onPlaySong(
+                                    playlist.recommendations[0],
+                                    playlist.recommendations,
+                                    playlist.name
+                                  )
                                 }
                               >
                                 <Play size={15} fill="currentColor" />
@@ -242,10 +247,23 @@ function AIAssistantPage({
                                 language={song.language}
                                 isFavorite={isFavorite(song.id)}
                                 isCurrent={currentSongId === song.id}
-                                onPlay={onPlaySong}
+                                onPlay={(selected) =>
+                                  onPlaySong(
+                                    selected,
+                                    playlist.recommendations,
+                                    playlist.name
+                                  )
+                                }
                                 onToggleFavorite={onToggleFavorite}
-                                onOpenExternal={onOpenExternal}
+                                onOpenExternal={(selected) =>
+                                  onOpenExternal(
+                                    selected,
+                                    playlist.recommendations,
+                                    playlist.name
+                                  )
+                                }
                                 onInspect={onInspectSong}
+                                onAddToPlaylist={onAddToPlaylist}
                                 reason={song.reason}
                               />
                             ))}

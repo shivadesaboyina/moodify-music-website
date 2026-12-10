@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Globe,
   Heart,
+  ListPlus,
   Music,
   Play,
   Sparkles,
@@ -23,6 +24,7 @@ function SongDetailsModal({
   onPlay,
   onToggleFavorite,
   onOpenExternal,
+  onAddToPlaylist,
 }) {
   useEffect(() => {
     if (!song) return;
@@ -126,6 +128,17 @@ function SongDetailsModal({
                     fill={isFavorite ? "currentColor" : "none"}
                   />
                   <span>{isFavorite ? "Favorited" : "Favorite"}</span>
+                </button>
+              )}
+
+              {!song.isLocal && onAddToPlaylist && (
+                <button
+                  type="button"
+                  className="moodify-btn moodify-btn-secondary"
+                  onClick={() => onAddToPlaylist(song)}
+                >
+                  <ListPlus size={16} />
+                  <span>Add to Playlist</span>
                 </button>
               )}
 

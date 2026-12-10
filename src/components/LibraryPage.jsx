@@ -25,6 +25,7 @@ function LibraryPage({
   onToggleFavorite,
   onOpenExternal,
   onInspectSong,
+  onAddToPlaylist,
   onSelectArtist,
 }) {
   const [activeTab, setActiveTab] = useState("all");
@@ -183,10 +184,15 @@ function LibraryPage({
                 language={song.language}
                 isFavorite={isFavorite(song.id)}
                 isCurrent={currentSongId === song.id}
-                onPlay={onPlay}
+                onPlay={(selected) =>
+                  onPlay(selected, displayedSongs, "Music Library")
+                }
                 onToggleFavorite={onToggleFavorite}
-                onOpenExternal={onOpenExternal}
+                onOpenExternal={(selected) =>
+                  onOpenExternal(selected, displayedSongs, "Music Library")
+                }
                 onInspect={onInspectSong}
+                onAddToPlaylist={onAddToPlaylist}
               />
             ))}
           </div>
@@ -215,7 +221,12 @@ function LibraryPage({
               >
                 <div className="artist-avatar-wrap">
                   {artist.image_url ? (
-                    <img src={artist.image_url} alt={artist.name} />
+                    <img
+                      src={artist.image_url}
+                      alt={artist.name}
+                      loading="lazy"
+                      decoding="async"
+                    />
                   ) : (
                     <span className="artist-initial">
                       {artist.name.charAt(0).toUpperCase()}

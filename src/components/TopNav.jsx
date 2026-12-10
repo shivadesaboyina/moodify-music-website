@@ -13,6 +13,7 @@ import {
 
 function TopNav({
   user,
+  profile,
   searchQuery,
   onSearchChange,
   onSearchSubmit,
@@ -27,10 +28,15 @@ function TopNav({
   const notifRef = useRef(null);
 
   const displayName =
+    profile?.full_name ||
     user?.user_metadata?.full_name ||
     user?.email?.split("@")[0] ||
     "Listener";
   const initial = (displayName.charAt(0) || "M").toUpperCase();
+  const avatarUrl =
+    profile?.avatar_url && profile.avatar_url.startsWith("https://")
+      ? profile.avatar_url
+      : null;
 
   useEffect(() => {
     const handleOutsideClick = (event) => {
@@ -148,7 +154,9 @@ function TopNav({
             aria-expanded={menuOpen}
             aria-label="Account menu"
           >
-            <div className="avatar">{initial}</div>
+            <div className="avatar">
+              {avatarUrl ? <img src={avatarUrl} alt="" /> : initial}
+            </div>
             <div className="profile-info">
               <strong>{displayName}</strong>
               <span>Moodify Member</span>
@@ -186,7 +194,7 @@ function TopNav({
                 }}
               >
                 <Settings size={15} />
-                <span>Account Settings</span>
+                <span>Profile &amp; Settings</span>
               </button>
 
               <div className="dropdown-divider" />

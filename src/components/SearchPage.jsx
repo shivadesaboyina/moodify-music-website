@@ -24,6 +24,7 @@ function SearchPage({
   onToggleFavorite,
   onOpenExternal,
   onInspectSong,
+  onAddToPlaylist,
   onResetFilters,
 }) {
   const hasActiveFilters =
@@ -174,10 +175,15 @@ function SearchPage({
                 language={song.language}
                 isFavorite={isFavorite(song.id)}
                 isCurrent={currentSongId === song.id}
-                onPlay={onPlay}
+                onPlay={(selected) =>
+                  onPlay(selected, results, "Search Results")
+                }
                 onToggleFavorite={onToggleFavorite}
-                onOpenExternal={onOpenExternal}
+                onOpenExternal={(selected) =>
+                  onOpenExternal(selected, results, "Search Results")
+                }
                 onInspect={onInspectSong}
+                onAddToPlaylist={onAddToPlaylist}
               />
             ))}
           </div>
@@ -208,7 +214,12 @@ function SearchPage({
               >
                 <div className="artist-avatar-wrap">
                   {artist.image_url ? (
-                    <img src={artist.image_url} alt={artist.name} />
+                    <img
+                      src={artist.image_url}
+                      alt={artist.name}
+                      loading="lazy"
+                      decoding="async"
+                    />
                   ) : (
                     <span className="artist-initial">
                       {artist.name.charAt(0).toUpperCase()}

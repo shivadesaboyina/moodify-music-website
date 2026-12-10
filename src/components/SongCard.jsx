@@ -1,4 +1,5 @@
-import { ExternalLink, Heart, Info, Music, Play } from "lucide-react";
+import { useState } from "react";
+import { ExternalLink, Heart, Info, ListPlus, Music, Play, Trash2 } from "lucide-react";
 
 function SongCard({
   song,
@@ -11,19 +12,26 @@ function SongCard({
   onToggleFavorite,
   onOpenExternal,
   onInspect,
+  onAddToPlaylist,
+  onRemove,
   reason,
 }) {
+  const [failedSrc, setFailedSrc] = useState(null);
+  const showCover = Boolean(song.cover_url && failedSrc !== song.cover_url);
+
   return (
     <article className={`song-card ${isCurrent ? "is-current" : ""}`}>
-      <div
-        className="album-art"
-        style={
-          song.cover_url
-            ? { backgroundImage: `url("${song.cover_url}")` }
-            : undefined
-        }
-      >
-        {!song.cover_url && (
+      <div className="album-art">
+        {showCover ? (
+          <img
+            src={song.cover_url}
+            alt={`${song.title} artwork`}
+            className="album-art-img"
+            loading="lazy"
+            decoding="async"
+            onError={() => setFailedSrc(song.cover_url)}
+          />
+        ) : (
           <div className="album-art-placeholder" aria-hidden="true">
             <Music size={34} strokeWidth={1.8} />
           </div>
@@ -65,6 +73,18 @@ function SongCard({
         </div>
 
         <div className="song-card-actions">
+          {onAddToPlaylist && !song.isLocal && (
+            <button
+              type="button"
+              className="song-info-btn"
+              onClick={() => onAddToPlaylist(song)}
+              title={`Add ${song.title} to playlist`}
+              aria-label={`Add ${song.title} to playlist`}
+            >
+              <ListPlus size={16} />
+            </button>
+          )}
+
           {onInspect && (
             <button
               type="button"
@@ -92,6 +112,18 @@ function SongCard({
                 fill={isFavorite ? "currentColor" : "none"}
                 strokeWidth={2}
               />
+            </button>
+          )}
+
+          {onRemove && (
+            <button
+              type="button"
+              className="song-info-btn song-remove-btn"
+              onClick={() => onRemove(song)}
+              title={`Remove ${song.title}`}
+              aria-label={`Remove ${song.title}`}
+            >
+              <Trash2 size={15} />
             </button>
           )}
         </div>
